@@ -1,5 +1,8 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Lenis from 'lenis';
+import { MotionConfig } from 'motion/react';
 import {
+  CheckCircle2,
   Compass,
   List,
   Lock,
@@ -8,19 +11,27 @@ import {
   SlidersHorizontal,
   Sparkles,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { AuthAndProModal } from './components/AuthAndProModal';
 import { AuthGateModal } from './components/AuthGateModal';
 import { BuyBoxesView } from './components/BuyBoxesView';
+import { DataDisclaimerModal } from './components/DataDisclaimerModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FieldRouteView } from './components/FieldRouteView';
 import { ForcePasswordModal } from './components/ForcePasswordModal';
+import { StateOnboardingModal } from './components/StateOnboardingModal';
 import { NationalSearchMap } from './components/NationalSearchMap';
 import { PeopleCRMView } from './components/PeopleCRMView';
 import { PipelineView } from './components/PipelineView';
 import { PortfolioView } from './components/PortfolioView';
 import { PropertyCard } from './components/PropertyCard';
+import { QuickJumpPalette } from './components/QuickJumpPalette';
+import { SharedDealView } from './components/SharedDealView';
+import { StandaloneAffiliateShell } from './components/StandaloneAffiliateShell';
 import { TopBar, type AppView } from './components/TopBar';
+import { fetchNotificationsSince, markNotificationsRead } from './services/notificationsClient';
+import { getUsStateOption, isValidUsStateCode } from './utils/usStates';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useSavedPropertySync, type DealDeltaResult } from './hooks/useSavedPropertySync';
 import {
@@ -97,6 +108,7 @@ import type {
   SupportTicket,
   SupportTicketCategory,
   SupportTicketStatus,
+  UserNotificationRecord,
 } from './types';
 import { findMatchingBuyBoxes, matchesBuyBoxFilters } from './utils/buyBoxMatcher';
 import { calculateMotivationScore } from './utils/motivationScore';
@@ -324,11 +336,107 @@ export default function App() {
   const [mobileDiscoverPane, setMobileDiscoverPane] = useState<'list' | 'map'>('list');
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [dossierPropertyId, setDossierPropertyId] = useState<string | null>(null);
+  const [dossierHighlightField, setDossierHighlightField] = useState<string | undefined>(undefined);
+  const [disclaimerProperty, setDisclaimerProperty] = useState<PropertyRecord | null>(null);
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [notifications, setNotifications] = useState<UserNotificationRecord[]>([]);
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('prob8_onboarding_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const lenisRef = useRef<Lenis | null>(null);
   const [marketResearchPropertyId, setMarketResearchPropertyId] = useState<string | null>(null);
   const [reenteredAlertDeal, setReenteredAlertDeal] = useState<PipelineDeal | null>(null);
   const [focusedPersonId, setFocusedPersonId] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [lastSearchQuery, setLastSearchQuery] = useState<{ query?: string; lat?: number; lng?: number; label?: string }>({});
+
+  // §7.2 Isolated standalone Affiliate Partner Portal route (/affiliate, /partners, ?portal=affiliate)
+  const isAffiliatePortalRoute = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const p = window.location.pathname;
+    const q = new URLSearchParams(window.location.search).get('portal');
+    return p === '/affiliate' || p.startsWith('/affiliate/') || p === '/partners' || p.startsWith('/partners/') || q === 'affiliate';
+  }, []);
+
+  // §6.4 Standalone read-only single-deal share link (/shared/deal/:token)
+  const sharedDealToken = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const match = window.location.pathname.match(/^\/shared\/deal\/([^/]+)$/);
+    return match ? decodeURIComponent(match[1]) : null;
+  }, []);
+
+  // §6.1 Lenis smooth inertia scrolling (yields cleanly inside Leaflet maps)
+  useEffect(() => {
+    if (typeof window === 'undefined' || sharedDealToken) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const lenis = new Lenis({
+      duration: 0.9,
+      smoothWheel: true,
+      prevent: (node) => Boolean(node?.closest?.('.prob8-leaflet-container')),
+    });
+    lenisRef.current = lenis;
+    let rafId = 0;
+    const raf = (time: number) => {
+      lenis.raf(time);
+      rafId = window.requestAnimationFrame(raf);
+    };
+    rafId = window.requestAnimationFrame(raf);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      lenis.destroy();
+      lenisRef.current = null;
+    };
+  }, [sharedDealToken]);
+
+  // §6.1 Strict Scroll-to-Top & 1.0x viewport zoom normalization on every view change
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.scrollTo(0, 0);
+    lenisRef.current?.scrollTo(0, { immediate: true });
+    const vp = document.querySelector('meta[name="viewport"]');
+    if (vp) {
+      vp.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=5.0');
+    }
+  }, [activeView]);
+
+  // §6.5 Global Cmd+K / Ctrl+K Quick Jump shortcut
+  useEffect(() => {
+    if (!activeUser) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickJumpOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeUser]);
+
+  // §6.3 Cursor-backed notification bell polling
+  useEffect(() => {
+    if (!activeUser) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await fetchNotificationsSince();
+        if (active && res && Array.isArray(res.notifications)) {
+          setNotifications(res.notifications);
+        }
+      } catch {
+        // ignore transient polling failure
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeUser?.email]);
 
   // National Search State
   const [properties, setProperties] = useState<PropertyRecord[]>([]);
@@ -448,11 +556,17 @@ export default function App() {
     []
   );
 
-  // Load National Search only once authenticated
+  // Load initial Discover search locked to user's Home State once authenticated (§3.1)
   useEffect(() => {
     if (!activeUser) return;
-    void runSearch({});
-  }, [activeUser?.email, runSearch]);
+    const homeCode = activeUser.homeState?.trim().toUpperCase();
+    if (homeCode && isValidUsStateCode(homeCode)) {
+      const opt = getUsStateOption(homeCode);
+      void runSearch({ query: opt.name, label: `${opt.name} (Home State)` });
+    } else {
+      void runSearch({});
+    }
+  }, [activeUser?.email, activeUser?.homeState, runSearch]);
 
   const handleAuthenticateSuccess = useCallback(
     (user: RegisteredUserRecord, updatedUsers?: RegisteredUserRecord[], sessionToken?: string) => {
@@ -1184,6 +1298,14 @@ export default function App() {
   );
 
   // Signed-Out Experience: Architectural Blueprint Website -> Auth -> Public Affiliate Portal
+  if (isAffiliatePortalRoute) {
+    return <StandaloneAffiliateShell isDark={isDark} onToggleTheme={() => setIsDark((d) => !d)} />;
+  }
+
+  if (sharedDealToken) {
+    return <SharedDealView token={sharedDealToken} />;
+  }
+
   if (!activeUser || !workspace) {
     if (showPublicAffiliatePortal) {
       return (
@@ -1232,15 +1354,98 @@ export default function App() {
     );
   }
 
+  // Non-dismissible Home-State & Jurisdiction Compliance Onboarding Modal (§3.1)
+  const needsStateOnboarding =
+    !workspace.profile.homeState ||
+    !isValidUsStateCode(workspace.profile.homeState) ||
+    !workspace.profile.acceptedStateTermsAt;
+
+  if (needsStateOnboarding) {
+    const handleCompleteStateOnboarding = (selectedState: string) => {
+      const cleanState = selectedState.trim().toUpperCase();
+      const nowIso = new Date().toISOString();
+      const stateOpt = getUsStateOption(cleanState);
+      void apiFetch('/api/compliance/accept-state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ homeState: cleanState }),
+      }).catch(() => null);
+      const updatedUser: RegisteredUserRecord = {
+        ...activeUser,
+        homeState: cleanState,
+        acceptedStateTermsAt: nowIso,
+      };
+      setActiveUser(updatedUser);
+      setRegisteredUsers((prev) => prev.map((u) => (u.id === activeUser.id ? updatedUser : u)));
+      setWorkspace((prev) => {
+        if (!prev) return prev;
+        const hasBuyBoxes = prev.buyBoxes.length > 0;
+        const defaultBox: BuyBox = {
+          id: createId('bb'),
+          userId: prev.profile.id,
+          name: `${stateOpt.name} Probate Default`,
+          isActive: true,
+          alertPush: true,
+          createdAt: nowIso,
+          filters: {
+            states: [cleanState],
+            counties: [],
+            cities: [],
+            zips: [],
+            propertyTypes: ['Single-Family'],
+            minEquityPct: 35,
+            taxDelinquentOnly: false,
+            vacantOnly: false,
+            preForeclosureOverlap: false,
+          },
+        };
+        if (!hasBuyBoxes) {
+          void upsertBuyBoxRemote(defaultBox);
+        }
+        return {
+          ...prev,
+          profile: {
+            ...prev.profile,
+            homeState: cleanState,
+            acceptedStateTermsAt: nowIso,
+            legalAcceptedVersionHash: 'prob8-legal-v2026.12',
+          },
+          buyBoxes: hasBuyBoxes ? prev.buyBoxes : [defaultBox],
+        };
+      });
+      void runSearch({ query: stateOpt.name, label: `${stateOpt.name} (Home State)` });
+    };
+
+    return (
+      <StateOnboardingModal
+        userName={workspace.profile.fullName || workspace.profile.email}
+        initialState={workspace.profile.homeState}
+        onComplete={handleCompleteStateOnboarding}
+      />
+    );
+  }
+
   const updateWorkspace = (updater: (prev: WorkspaceSnapshot) => WorkspaceSnapshot) => {
     setWorkspace((prev) => (prev ? updater(prev) : createCleanEmptyWorkspace(workspace.profile)));
   };
 
   const handleUpdateProfile = (patch: Partial<WorkspaceSnapshot['profile']>) => {
+    const prevHomeState = workspace.profile.homeState;
     updateWorkspace((prev) => ({
       ...prev,
       profile: { ...prev.profile, ...patch },
     }));
+    if (patch.homeState && isValidUsStateCode(patch.homeState) && patch.homeState !== prevHomeState) {
+      const cleanState = patch.homeState.trim().toUpperCase();
+      const stateOpt = getUsStateOption(cleanState);
+      void apiFetch('/api/compliance/accept-state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ homeState: cleanState }),
+      }).catch(() => null);
+      setActiveUser((prev) => (prev ? { ...prev, homeState: cleanState } : prev));
+      void runSearch({ query: stateOpt.name, label: `${stateOpt.name} (Home State)` });
+    }
     if (patch.subscriptionTier) {
       setRegisteredUsers((prev) => {
         const next = prev.map((u) =>
@@ -2242,11 +2447,64 @@ export default function App() {
           onToggleTheme={() => setIsDark((d) => !d)}
           onOpenBillingOrAccount={() => setShowAccountModal(true)}
           userEmail={workspace.profile.email}
+          notifications={notifications}
+          onNotificationClick={(n) => {
+            setNotifications((prev) => prev.map((it) => (it.id === n.id ? { ...it, isRead: true } : it)));
+            void markNotificationsRead(n.id).catch(() => null);
+            if (n.propertyId) {
+              setDossierHighlightField(n.highlightField);
+              setDossierPropertyId(n.propertyId);
+            }
+          }}
+          onMarkAllNotificationsRead={() => {
+            if (!notifications.some((n) => !n.isRead)) return;
+            setNotifications((prev) => prev.map((it) => ({ ...it, isRead: true })));
+            void markNotificationsRead().catch(() => null);
+          }}
+          onOpenQuickJump={() => setQuickJumpOpen(true)}
         />
 
         <main className="flex-1">
           {activeView === 'discover' && (
             <div className="mx-auto max-w-[1440px] px-4 md:px-6 py-4 md:py-5 space-y-4">
+              {!onboardingDismissed && (workspace.buyBoxes.length === 0 || workspace.pipelineDeals.length === 0) && (
+                <div className="rounded-2xl border border-[#0B6B56]/25 dark:border-[#4ECBA8]/30 bg-[#E8FAF4]/60 dark:bg-[#08101C] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                    <span className="font-bold text-[#08101C] dark:text-white">Quick Start:</span>
+                    <span className="inline-flex items-center gap-1 text-[#0B6B56] dark:text-[#8DF4D6] font-semibold">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      1. Home State ({workspace.profile.homeState})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleNavigateView('buyboxes')}
+                      className={`inline-flex items-center gap-1 font-semibold hover:underline ${workspace.buyBoxes.length > 0 ? 'text-[#0B6B56] dark:text-[#8DF4D6]' : 'text-slate-700 dark:text-slate-300'}`}
+                    >
+                      {workspace.buyBoxes.length > 0 && <CheckCircle2 className="h-3.5 w-3.5" />}
+                      2. Save a Buy-Box
+                    </button>
+                    <span className={`inline-flex items-center gap-1 font-semibold ${workspace.pipelineDeals.length > 0 ? 'text-[#0B6B56] dark:text-[#8DF4D6]' : 'text-slate-700 dark:text-slate-300'}`}>
+                      {workspace.pipelineDeals.length > 0 && <CheckCircle2 className="h-3.5 w-3.5" />}
+                      3. Save first Pipeline Deal
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Dismiss quick start checklist"
+                    onClick={() => {
+                      setOnboardingDismissed(true);
+                      try {
+                        window.localStorage.setItem('prob8_onboarding_dismissed', '1');
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-white/60 dark:hover:bg-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
               {/* Clean Single Filter Bar (Redundant coverage text & duplicate tier banner removed — counts live cleanly in TopBar bubbles) */}
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -2429,6 +2687,7 @@ export default function App() {
                               setActiveView('market_research');
                             }}
                             onQuickSaveToPipeline={(p) => handleSaveToPipeline(p)}
+                            onOpenDisclaimer={(p) => setDisclaimerProperty(p)}
                           />
                         );
                       })}
@@ -2681,6 +2940,7 @@ export default function App() {
                   onCheckoutPlan={handleCheckoutPlan}
                   onOpenAffiliatePortal={() => handleNavigateView('affiliate')}
                   onOpenSupport={() => handleNavigateView('support')}
+                  onOpenLegal={() => handleNavigateView('legal')}
                   onSignOut={() => void handleSignOut()}
                 />
               </Suspense>
@@ -2725,7 +2985,7 @@ export default function App() {
           {activeView === 'legal' && (
             <ErrorBoundary fallbackTitle="Legal Disclosures Error">
               <Suspense fallback={<ViewLoadingFallback />}>
-                <LegalDisclosuresView />
+                <LegalDisclosuresView homeState={workspace.profile.homeState} />
               </Suspense>
             </ErrorBoundary>
           )}
@@ -2745,7 +3005,13 @@ export default function App() {
                 allPeople={workspace.people}
                 engagements={dossierEngagements}
                 documents={dossierDocuments}
-                onClose={() => setDossierPropertyId(null)}
+                onClose={() => {
+                  setDossierPropertyId(null);
+                  setDossierHighlightField(undefined);
+                }}
+                highlightField={dossierHighlightField}
+                onOpenDisclaimer={(p) => setDisclaimerProperty(p)}
+                referralCode={workspace.profile.referredBy}
                 onSaveToPipeline={handleSaveToPipeline}
                 onUpdateDealStage={handleUpdateDealStage}
                 onLogEngagement={handleLogEngagement}
@@ -2781,8 +3047,31 @@ export default function App() {
             onClose={() => setShowAccountModal(false)}
           />
         )}
+
+        {disclaimerProperty && (
+          <DataDisclaimerModal
+            propertyAddress={`${disclaimerProperty.address}, ${disclaimerProperty.city}, ${disclaimerProperty.state}`}
+            onClose={() => setDisclaimerProperty(null)}
+            onOpenLegalHub={() => {
+              setDossierPropertyId(null);
+              handleNavigateView('legal');
+            }}
+          />
+        )}
+
+        <QuickJumpPalette
+          isOpen={quickJumpOpen}
+          isAdmin={isExclusiveAdmin}
+          properties={properties}
+          onClose={() => setQuickJumpOpen(false)}
+          onNavigate={handleNavigateView}
+          onOpenProperty={(p) => {
+            setDossierHighlightField(undefined);
+            setDossierPropertyId(p.id);
+          }}
+        />
       </div>
   );
 
-  return appShell;
+  return <MotionConfig reducedMotion="user">{appShell}</MotionConfig>;
 }

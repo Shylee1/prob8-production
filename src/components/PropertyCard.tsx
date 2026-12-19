@@ -7,12 +7,18 @@ import {
   FileText,
   Flame,
   MapPin,
+  ShieldAlert,
   TrendingUp,
 } from 'lucide-react';
 import type { PropertyRecord } from '../types';
 import { formatCurrency } from '../utils/formatters';
 import { resolveSmartPropertyMedia } from '../utils/mediaGallery';
 import { calculateMotivationScore } from '../utils/motivationScore';
+import {
+  detectMarketEdgeSignals,
+  estimateProbateAcquisitionCosts,
+  formatSyncStatusLabel,
+} from '../utils/propertyInsights';
 import { getProbateUrgencyBadge } from '../utils/probateTiming';
 
 interface PropertyCardProps {
@@ -23,6 +29,7 @@ interface PropertyCardProps {
   onOpenDossier: (property: PropertyRecord) => void;
   onOpenMarketResearch: (property: PropertyRecord) => void;
   onQuickSaveToPipeline?: (property: PropertyRecord) => void;
+  onOpenDisclaimer?: (property: PropertyRecord) => void;
 }
 
 const BADGE_CLASSES: Record<'emerald' | 'amber' | 'rose' | 'indigo', string> = {
@@ -40,10 +47,14 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
   onOpenDossier,
   onOpenMarketResearch,
   onQuickSaveToPipeline,
+  onOpenDisclaimer,
 }) => {
   const media = resolveSmartPropertyMedia(property.zillowData.photos, property.redfinData.photos);
   const urgency = getProbateUrgencyBadge(property.filingDate, property.status);
   const motivation = calculateMotivationScore(property);
+  const syncLabel = formatSyncStatusLabel(property.lastSyncedAt, property.state);
+  const costEst = estimateProbateAcquisitionCosts(property);
+  const signals = detectMarketEdgeSignals(property);
   const isUnavailable = property.status === 'no_longer_available' || property.status === 'purged_sold';
 
   return (
@@ -162,12 +173,39 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
             </div>
           </div>
 
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+            <span className="font-mono tabular-nums">
+              Est. Acq+Legal: <strong className="text-[#08101C] dark:text-slate-200">{formatCurrency(costEst.totalAcquisitionEst)}</strong> · Net Spread:{' '}
+              <strong className={costEst.estimatedNetSpread >= 0 ? 'text-[#0B6B56] dark:text-[#8DF4D6]' : 'text-rose-600 dark:text-rose-400'}>
+                {formatCurrency(costEst.estimatedNetSpread)}
+              </strong>
+            </span>
+            <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+              {syncLabel.compact}
+            </span>
+          </div>
+
+          {(signals.executorSubstitutionAlert || signals.outOfStateIntestateHeat) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-semibold">
+              {signals.executorSubstitutionAlert && (
+                <span className="text-amber-700 dark:text-amber-300">
+                  Executor/Attorney Substitution Alert
+                </span>
+              )}
+              {signals.outOfStateIntestateHeat && (
+                <span className="text-[#0B6B56] dark:text-[#8DF4D6]">
+                  Out-of-State + Intestate Heat
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Action Strip — wraps cleanly on narrow cards without clipping */}
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#E2EBEB] dark:border-[#172A46] pt-2">
             <button
               type="button"
               onClick={() => onOpenDossier(property)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#0B6B56] dark:bg-[#4ECBA8] px-2.5 py-1 text-[11px] font-bold text-[#FFFFFF] dark:text-[#050911] hover:bg-[#085443] dark:hover:bg-[#8DF4D6] whitespace-nowrap"
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg bg-[#0B6B56] dark:bg-[#4ECBA8] px-2.5 py-1 text-[11px] font-bold text-[#FFFFFF] dark:text-[#050911] hover:bg-[#085443] dark:hover:bg-[#8DF4D6] whitespace-nowrap"
             >
               <FileText className="h-3 w-3" />
               Dossier
@@ -176,7 +214,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
               type="button"
               onClick={() => onOpenMarketResearch(property)}
               aria-label={`Open Market Research for ${property.address}`}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] bg-[#F6F9FA] dark:bg-[#0E1B2E] px-2.5 py-1 text-[11px] font-semibold text-[#08101C] dark:text-[#8DF4D6] hover:border-[#0B6B56] dark:hover:border-[#4ECBA8] whitespace-nowrap"
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] bg-[#F6F9FA] dark:bg-[#0E1B2E] px-2.5 py-1 text-[11px] font-semibold text-[#08101C] dark:text-[#8DF4D6] hover:border-[#0B6B56] dark:hover:border-[#4ECBA8] whitespace-nowrap"
             >
               <TrendingUp className="h-3 w-3" />
               Research
@@ -186,7 +224,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
                 type="button"
                 disabled={isSaved || isUnavailable}
                 onClick={() => onQuickSaveToPipeline(property)}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
+                className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
                   isSaved
                     ? 'border-[#0B6B56]/30 dark:border-[#4ECBA8]/30 bg-[#E8FAF4] dark:bg-[#4ECBA8]/15 text-[#0B6B56] dark:text-[#8DF4D6]'
                     : 'border-[#E2EBEB] dark:border-[#172A46] text-slate-700 dark:text-slate-200 hover:bg-[#F6F9FA] dark:hover:bg-[#0E1B2E] disabled:opacity-45'
@@ -196,12 +234,16 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
                 {isSaved ? 'In Pipeline' : '+ Pipeline'}
               </button>
             )}
-            <span
-              aria-label={`Parcel coordinates for ${property.address}`}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] px-2 py-1 font-mono text-[10px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap"
-            >
-              {property.lat.toFixed(3)}, {property.lng.toFixed(3)}
-            </span>
+            {onOpenDisclaimer && (
+              <button
+                type="button"
+                onClick={() => onOpenDisclaimer(property)}
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-[#F6F9FA] dark:hover:bg-[#0E1B2E] whitespace-nowrap"
+              >
+                <ShieldAlert className="h-3 w-3" />
+                Data &amp; ARV Disclaimer
+              </button>
+            )}
           </div>
         </div>
       </div>

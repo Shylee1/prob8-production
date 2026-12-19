@@ -64,7 +64,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
 }) => {
   const [mode, setMode] = useState<'signin' | 'signup' | 'founder_claim'>(initialMode);
   const [founderClaimed, setFounderClaimed] = useState<boolean>(true);
-  const [founderEmailHint, setFounderEmailHint] = useState<string>('busapower07@gmail.com');
+  const [founderEmailHint, setFounderEmailHint] = useState<string>('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -273,6 +273,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
             Nationwide Probate Estate Search, Courthouse Intelligence &amp; Multi-Asset Deal Underwriting.
+          </p>
+          <p className="text-xs font-semibold text-[#0B6B56] dark:text-[#8DF4D6]">
+            True Real-Time · Multiple Daily Courthouse Syncs · Zero Credit Traps
           </p>
           {referredByCode && (
             <p className="inline-flex items-center gap-1.5 rounded-lg bg-[#E8FAF4] dark:bg-[#4ECBA8]/15 px-3 py-1 text-xs font-semibold text-[#0B6B56] dark:text-[#8DF4D6]">
@@ -489,16 +492,6 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                     : 'Create Free Tier Account'}
             </button>
           </form>
-
-          <button
-            type="button"
-            onClick={onOpenAffiliatePortal}
-            data-testid="auth-affiliate-portal-btn"
-            data-agent-action="auth.open_affiliate_portal"
-            className="w-full h-11 rounded-xl border border-[#0B6B56]/30 dark:border-[#4ECBA8]/30 bg-[#E8FAF4] dark:bg-[#4ECBA8]/10 text-[11px] font-semibold text-[#0B6B56] dark:text-[#8DF4D6] hover:bg-[#0B6B56]/15 dark:hover:bg-[#4ECBA8]/20 transition-colors"
-          >
-            Affiliate Partner Portal · Tiered Recurring Program
-          </button>
 
           <p className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 pt-1">
             <ShieldCheck className="h-3.5 w-3.5 text-[#0B6B56] dark:text-[#8DF4D6] shrink-0" />

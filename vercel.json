@@ -4,20 +4,38 @@
   "outputDirectory": "dist",
   "framework": "vite",
   "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/index.ts"
-    },
-    {
-      "source": "/((?!api|assets|manifest.webmanifest|sw.js|workbox-.*|robots\\.txt|.*\\..*).*)",
-      "destination": "/index.html"
-    }
+    { "source": "/api/(.*)", "destination": "/api/index.ts" },
+    { "source": "/", "destination": "/api/index.ts" },
+    { "source": "/pricing", "destination": "/api/index.ts" },
+    { "source": "/pricing/(.*)", "destination": "/api/index.ts" },
+    { "source": "/docs", "destination": "/api/index.ts" },
+    { "source": "/docs/(.*)", "destination": "/api/index.ts" },
+    { "source": "/legal", "destination": "/api/index.ts" },
+    { "source": "/legal/(.*)", "destination": "/api/index.ts" },
+    { "source": "/login", "destination": "/api/index.ts" },
+    { "source": "/app", "destination": "/api/index.ts" },
+    { "source": "/app/(.*)", "destination": "/api/index.ts" },
+    { "source": "/affiliate", "destination": "/api/index.ts" },
+    { "source": "/affiliate/(.*)", "destination": "/api/index.ts" },
+    { "source": "/internal-admin", "destination": "/api/index.ts" },
+    { "source": "/internal-admin/(.*)", "destination": "/api/index.ts" },
+    { "source": "/assets/admin-console-(.*)", "destination": "/api/index.ts" },
+    { "source": "/assets/affiliate-portal-(.*)", "destination": "/api/index.ts" },
+    { "source": "/assets/(.*).js", "destination": "/api/index.ts" },
+    { "source": "/index.html", "destination": "/api/index.ts" }
   ],
   "headers": [
     {
       "source": "/sw.js",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/(app|affiliate|internal-admin|api|assets)(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, private" },
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
       ]
     },
     {

@@ -37,14 +37,14 @@ const DOC_SECTIONS: DocSection[] = [
     steps: [
       'Search any US State, County, City, or 5-digit ZIP Code in the Discover search bar or tap Near Me for instant GPS targeting.',
       'Urgency badges highlight filing windows: Filed <14 Days Ago (emerald), Prime Window 21-45 Days (amber), Motivated 90+ Days (rose), and Re-Entered Probate (indigo).',
-      'Free tier unlocks up to 2 full dossiers per county across every county nationwide with zero credit card required, clearly displaying how many active filings remain locked. Prob8 Pro ($79/mo after 7-day trial), VIP Lifetime, and Founder Admin unlock 100% on both Map and List.',
+      'Free tier unlocks up to 10 dossiers per county across every county nationwide with zero credit card required, clearly displaying how many active filings remain locked. Prob8 Pro ($79/mo after 7-day trial, zero credit traps — unlimited Pro data), VIP Lifetime, and Founder Admin unlock 100% on both Map and List.',
     ],
   },
   {
     id: 'courthouse-sync',
     category: 'User Manual',
-    title: 'Automated Monday–Friday 11:00 AM & 3:00 PM Sync & Sold-Parcel Purge',
-    body: 'Every weekday (Monday–Friday) at 11:00 AM ET and 3:00 PM ET, Prob8 runs an automated multi-county clerk sync, milestone status refresh, and dead-deal purge across all 51 jurisdictions (50 states + DC / 3,143 counties).',
+    title: 'Automated Monday–Friday 11:00 AM & 4:00 PM ET/CT/MT/PT Sync & Sold-Parcel Purge',
+    body: 'Every weekday (Monday–Friday) across 8 timezone-staggered runs (11:00 AM & 4:00 PM ET, CT, MT, and PT), Prob8 runs an automated multi-county clerk sync, delta-only SHA-256 refresh, and dead-deal purge across all 51 jurisdictions (50 states + DC / 3,143 counties).',
     steps: [
       'Ingests newly docketed probate petitions, amended estate inventories, and updated probate court minute entries.',
       'Automatically purges and archives sold, transferred, or dismissed estate listings so your Buy-Boxes and Discover feed never waste outreach on closed parcels.',
@@ -202,7 +202,7 @@ export const DocumentationView: React.FC<DocumentationViewProps> = ({ onOpenSupp
             Prob8 Complete Platform Manual &amp; Regulatory Guide
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Searchable operations manual covering Prob8 Underwriting formulas, 1-Click Local Ollama, M–F 11 AM &amp; 3 PM ET courthouse sync, and Federal/State compliance laws.
+            Searchable operations manual covering Prob8 Underwriting formulas, 1-Click Local Ollama, M–F 11:00 AM &amp; 4:00 PM ET/CT/MT/PT courthouse sync, and Federal/State compliance laws.
           </p>
         </div>
 

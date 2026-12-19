@@ -13,6 +13,7 @@ import {
   ExternalLink,
   FileText,
   Landmark,
+  Link2,
   Lock,
   Mail,
   MapPin,
@@ -46,6 +47,13 @@ import {
   type TrailerParkInputs,
 } from '../utils/underwriting';
 import { getProbateUrgencyBadge } from '../utils/probateTiming';
+import {
+  buildSellerProbateOnePagerHtml,
+  detectMarketEdgeSignals,
+  estimateProbateAcquisitionCosts,
+  formatSyncStatusLabel,
+  stratifyCompsByCondition,
+} from '../utils/propertyInsights';
 import { buildLocalizedLoiTemplate, getCountyResourcesForProperty } from '../utils/countyResources';
 import { formatCurrency, formatDateShort } from '../utils/formatters';
 import { sanitizeEmail, sanitizeText } from '../utils/sanitizer';
@@ -92,6 +100,9 @@ interface PropertyDossierModalProps {
   onOpenPersonInCrm: (personId: string) => void;
   onOpenMarketResearch?: (property: PropertyRecord) => void;
   onOpenUpgradeModal: () => void;
+  highlightField?: string;
+  onOpenDisclaimer?: (property: PropertyRecord) => void;
+  referralCode?: string;
 }
 
 type DossierTab = 'overview' | 'records' | 'underwriter' | 'engage' | 'resources';
@@ -270,7 +281,57 @@ export const PropertyDossierModal: React.FC<PropertyDossierModalProps> = ({
   onOpenPersonInCrm,
   onOpenMarketResearch,
   onOpenUpgradeModal,
+  highlightField,
+  onOpenDisclaimer,
+  referralCode,
 }) => {
+  const [shareLinkMsg, setShareLinkMsg] = useState<string | null>(null);
+  const [isCreatingShare, setIsCreatingShare] = useState(false);
+
+  const syncLabel = useMemo(
+    () => formatSyncStatusLabel(property.lastSyncedAt, property.state),
+    [property.lastSyncedAt, property.state]
+  );
+  const costEst = useMemo(() => estimateProbateAcquisitionCosts(property), [property]);
+  const stratifiedComps = useMemo(() => stratifyCompsByCondition(property), [property]);
+  const edgeSignals = useMemo(() => detectMarketEdgeSignals(property), [property]);
+
+  const handleCreateShareLink = async () => {
+    setIsCreatingShare(true);
+    setShareLinkMsg(null);
+    try {
+      const resp = await apiFetch('/api/deals/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ propertyId: property.id, referralCode }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; shareUrl?: string; error?: string };
+      if (!resp.ok || !data.ok || !data.shareUrl) {
+        setShareLinkMsg(data.error || 'Could not create share link.');
+        return;
+      }
+      const fullUrl = `${window.location.origin}${data.shareUrl}`;
+      try {
+        await navigator.clipboard.writeText(fullUrl);
+        setShareLinkMsg(`Copied read-only link: ${data.shareUrl}`);
+      } catch {
+        setShareLinkMsg(`Share link ready: ${data.shareUrl}`);
+      }
+    } finally {
+      setIsCreatingShare(false);
+    }
+  };
+
+  const handleDownloadSellerHandout = () => {
+    const html = buildSellerProbateOnePagerHtml(property);
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `How_Probate_Works_${property.probateCaseNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   const hasProAccess = subscriptionTier === 'pro' || subscriptionTier === 'vip_lifetime';
   const [activeTab, setActiveTab] = useState<DossierTab>('overview');
 
@@ -699,6 +760,33 @@ export const PropertyDossierModal: React.FC<PropertyDossierModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isCreatingShare}
+                onClick={() => void handleCreateShareLink()}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0B6B56] whitespace-nowrap disabled:opacity-60"
+              >
+                <Link2 className="h-3.5 w-3.5 text-[#0B6B56] dark:text-[#8DF4D6]" />
+                {isCreatingShare ? 'Sharing...' : 'Share Deal'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadSellerHandout}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0B6B56] whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5 text-[#0B6B56] dark:text-[#8DF4D6]" />
+                Seller 1-Pager
+              </button>
+              {onOpenDisclaimer && (
+                <button
+                  type="button"
+                  onClick={() => onOpenDisclaimer(property)}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-amber-500 whitespace-nowrap"
+                >
+                  <ShieldAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                  Disclaimer
+                </button>
+              )}
               {onOpenMarketResearch && (
                 <button
                   type="button"
@@ -755,6 +843,15 @@ export const PropertyDossierModal: React.FC<PropertyDossierModalProps> = ({
             </div>
           </div>
 
+          {(highlightField || shareLinkMsg) && (
+            <div className="mx-auto mt-2.5 flex max-w-[1440px] flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0B6B56]/35 bg-[#E8FAF4] dark:bg-[#4ECBA8]/15 px-3.5 py-2 text-xs text-[#0B6B56] dark:text-[#8DF4D6]">
+              <span>
+                {highlightField ? `Notification Highlight — Newly Updated Field: ${highlightField}` : shareLinkMsg}
+              </span>
+              {highlightField && shareLinkMsg && <span className="font-mono">{shareLinkMsg}</span>}
+            </div>
+          )}
+
           <div className="mx-auto mt-3 flex max-w-[1440px] items-center gap-1 overflow-x-auto pb-0.5">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
@@ -782,6 +879,53 @@ export const PropertyDossierModal: React.FC<PropertyDossierModalProps> = ({
             {/* TAB 1: OVERVIEW & MEDIA */}
             {activeTab === 'overview' && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* §6.2 & §6.4 Sync Timestamp, Est. Cost/Spread, Market-Edge Signals, Statutory Clock & Stratified Comps */}
+                <section
+                  aria-label="Sync Timestamp, Costs and Market-Edge Signals"
+                  className="lg:col-span-12 rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-[#F6F9FA] dark:bg-[#08101C] p-4 sm:p-5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-mono font-semibold text-[#0B6B56] dark:text-[#8DF4D6]">
+                      {syncLabel.compact}
+                    </span>
+                    <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+                      Est. Probate Acq+Legal: <strong>{formatCurrency(costEst.totalAcquisitionEst)}</strong> · Est. Net Spread:{' '}
+                      <strong className={costEst.estimatedNetSpread >= 0 ? 'text-[#0B6B56] dark:text-[#8DF4D6]' : 'text-rose-600 dark:text-rose-400'}>
+                        {formatCurrency(costEst.estimatedNetSpread)}
+                      </strong>
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 border-t border-[#E2EBEB] dark:border-[#172A46] pt-3 text-xs">
+                    <div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Executor / Attorney Substitution</p>
+                      <p className={`font-semibold ${edgeSignals.executorSubstitutionAlert ? 'text-amber-700 dark:text-amber-300' : 'text-slate-800 dark:text-slate-200'}`}>
+                        {edgeSignals.executorSubstitutionAlert ? 'ALERT — Active' : 'None detected'}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{edgeSignals.executorSubstitutionNote}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Out-of-State + Intestate Signal</p>
+                      <p className={`font-semibold ${edgeSignals.outOfStateIntestateHeat ? 'text-[#0B6B56] dark:text-[#8DF4D6]' : 'text-slate-800 dark:text-slate-200'}`}>
+                        {edgeSignals.outOfStateIntestateHeat ? 'Elevated Heat Signal' : 'Standard'}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{edgeSignals.outOfStateIntestateNote}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">County Days-to-Letters Backlog</p>
+                      <p className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">{edgeSignals.daysToLettersMetric}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Statutory: {edgeSignals.statutoryClock.sweetSpotWindow}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Condition-Stratified Comps</p>
+                      <p className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                        Turnkey: ${stratifiedComps.renovatedAvgPpsf}/sf ({stratifiedComps.renovatedArvComps.length}) · As-Is: ${stratifiedComps.asIsAvgPpsf}/sf ({stratifiedComps.asIsUnrenovatedComps.length})
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{stratifiedComps.listingRecordCue}</p>
+                    </div>
+                  </div>
+                </section>
+
                 <div className="lg:col-span-7 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>

@@ -65,12 +65,35 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   const [partnerHandleInput, setPartnerHandleInput] = useState('');
   const [partnerRole, setPartnerRole] = useState<DealPartnerShare['role']>('co_owner');
   const [partnerStatusMsg, setPartnerStatusMsg] = useState<string | null>(null);
+  const [bulkTargetStage, setBulkTargetStage] = useState<PipelineStage>('Contacted');
+  const [trashedDeals, setTrashedDeals] = useState<Array<{ deal: PipelineDeal; deletedAt: string }>>([]);
 
   const hasProAccess = subscriptionTier === 'pro' || subscriptionTier === 'vip_lifetime';
 
   const activeDeals = useMemo(() => deals.filter((d) => !d.isArchived), [deals]);
   const archivedDeals = useMemo(() => deals.filter((d) => Boolean(d.isArchived)), [deals]);
   const visibleDeals = showArchived ? archivedDeals : activeDeals;
+
+  const handleBulkMoveStage = () => {
+    for (const d of activeDeals) {
+      if (!d.isNoLongerAvailable && d.stage !== bulkTargetStage) {
+        onUpdateStage(d.id, bulkTargetStage);
+      }
+    }
+  };
+
+  const handleSoftDelete = (deal: PipelineDeal) => {
+    setTrashedDeals((prev) => [
+      { deal, deletedAt: new Date().toISOString() },
+      ...prev.filter((item) => item.deal.id !== deal.id),
+    ].slice(0, 50));
+    onRemoveDeal(deal.id);
+  };
+
+  const handleRestoreFromTrash = (entry: { deal: PipelineDeal; deletedAt: string }) => {
+    setTrashedDeals((prev) => prev.filter((item) => item.deal.id !== entry.deal.id));
+    onArchiveDeal(entry.deal.id, false);
+  };
 
   const reenteredAlerts = useMemo(
     () => archivedDeals.filter((d) => Boolean(d.reenteredProbateAt)),
@@ -197,13 +220,50 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
           <button
             type="button"
             onClick={handleExportCsv}
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
             Export CSV
           </button>
+
+          {!showArchived && activeDeals.length > 1 && (
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] px-2 py-1">
+              <select
+                aria-label="Bulk move active deals stage"
+                value={bulkTargetStage}
+                onChange={(e) => setBulkTargetStage(e.target.value as PipelineStage)}
+                className="h-8 rounded-lg bg-transparent px-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
+              >
+                {PIPELINE_STAGES.map((st) => (
+                  <option key={st} value={st}>{st}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleBulkMoveStage}
+                className="rounded-lg bg-[#0B6B56] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#085443] whitespace-nowrap"
+              >
+                Move All
+              </button>
+            </div>
+          )}
         </div>
       </div>
+
+      {trashedDeals.length > 0 && (
+        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-amber-900 dark:text-amber-200 font-medium">
+            30-Day Soft-Delete Trash: {trashedDeals.length} recently removed deal(s)
+          </span>
+          <button
+            type="button"
+            onClick={() => handleRestoreFromTrash(trashedDeals[0])}
+            className="rounded-lg border border-amber-600/40 px-2.5 py-1 font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-500/20"
+          >
+            Undo Last Delete ({trashedDeals[0].deal.property.address})
+          </button>
+        </div>
+      )}
 
       {viewMode === 'board' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -414,7 +474,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
 
                             <button
                               type="button"
-                              onClick={() => onRemoveDeal(deal.id)}
+                              onClick={() => handleSoftDelete(deal)}
                               aria-label={`Delete ${deal.property.address} from pipeline`}
                               className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                             >
@@ -506,7 +566,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onRemoveDeal(deal.id)}
+                        onClick={() => handleSoftDelete(deal)}
                         className="text-xs font-semibold text-rose-600 dark:text-rose-400"
                       >
                         Delete

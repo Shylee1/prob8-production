@@ -1,0 +1,14 @@
+{
+  "generatedAt": "2026-12-19T11:42:11.258Z",
+  "autoSkipTraceOnIngestion": false,
+  "portalFeeUsd": 0,
+  "jurisdictions": 51,
+  "chunks": [
+    {
+      "fileName": "002-us-portals-compliance-000.jsonl.gz",
+      "recordCount": 102,
+      "compressedBytes": 7529,
+      "sha256": "cc6e950df1c8b8683389c91f27f218bdd7598438c5c6c9947bee33d8e68f07a9"
+    }
+  ]
+}

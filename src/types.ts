@@ -116,6 +116,7 @@ export interface UserProfile {
   email: string;
   fullName: string;
   homeState?: string;
+  legalAcceptedVersionHash?: string;
   companyName?: string;
   companyLogoUrl?: string;
   mfaEnabled?: boolean;
@@ -586,6 +587,7 @@ export interface PropertyRecord {
   courtMinutes?: CourtMinuteRecord[];
   docketDocuments?: DocketDocumentRecord[];
   changeHistory?: PropertyChangeEvent[];
+  reenteredProbateAt?: string;
   courtClerkNotes?: CourtClerkNote[];
   lastSyncedAt: string;
 }

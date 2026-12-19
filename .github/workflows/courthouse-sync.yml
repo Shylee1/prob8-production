@@ -1,0 +1,108 @@
+name: Courthouse Sync (Mon-Fri 8x Timezone-Staggered)
+
+on:
+  schedule:
+    # Mon-Fri 11:00 AM & 4:00 PM across ET, CT, MT, PT (aligned with UTC standard/daylight windows)
+    - cron: "0 16 * * 1-5" # 11:00 AM ET
+    - cron: "0 17 * * 1-5" # 11:00 AM CT
+    - cron: "0 18 * * 1-5" # 11:00 AM MT
+    - cron: "0 19 * * 1-5" # 11:00 AM PT
+    - cron: "0 21 * * 1-5" # 4:00 PM ET
+    - cron: "0 22 * * 1-5" # 4:00 PM CT
+    - cron: "0 23 * * 1-5" # 4:00 PM MT
+    - cron: "0 0 * * 2-6"  # 4:00 PM PT (Mon-Fri local)
+  workflow_dispatch:
+    inputs:
+      timezone:
+        description: "Timezone batch to run"
+        required: false
+        default: "ALL"
+        type: choice
+        options:
+          - "ET"
+          - "CT"
+          - "MT"
+          - "PT"
+          - "ALL"
+      slot_label:
+        description: "Optional sync slot label"
+        required: false
+        default: "Manual Dispatch Sync"
+        type: string
+      force:
+        description: "Force run even if courthouseSyncPaused=true or weekend"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  group: prob8-courthouse-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+      PROB8_APP_URL: ${{ secrets.PROB8_APP_URL }}
+      NODE_ENV: production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve timezone & slot
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tz=${{ inputs.timezone }}" >> "$GITHUB_OUTPUT"
+            echo "slot=${{ inputs.slot_label }}" >> "$GITHUB_OUTPUT"
+            echo "force=${{ inputs.force }}" >> "$GITHUB_OUTPUT"
+          else
+            case "${{ github.event.schedule }}" in
+              "0 16 * * 1-5") TZ_CODE="ET"; SLOT="11:00 AM ET" ;;
+              "0 17 * * 1-5") TZ_CODE="CT"; SLOT="11:00 AM CT" ;;
+              "0 18 * * 1-5") TZ_CODE="MT"; SLOT="11:00 AM MT" ;;
+              "0 19 * * 1-5") TZ_CODE="PT"; SLOT="11:00 AM PT" ;;
+              "0 21 * * 1-5") TZ_CODE="ET"; SLOT="4:00 PM ET" ;;
+              "0 22 * * 1-5") TZ_CODE="CT"; SLOT="4:00 PM CT" ;;
+              "0 23 * * 1-5") TZ_CODE="MT"; SLOT="4:00 PM MT" ;;
+              "0 0 * * 2-6")  TZ_CODE="PT"; SLOT="4:00 PM PT" ;;
+              *)              TZ_CODE="ALL"; SLOT="Scheduled Sync" ;;
+            esac
+            echo "tz=$TZ_CODE" >> "$GITHUB_OUTPUT"
+            echo "slot=$SLOT" >> "$GITHUB_OUTPUT"
+            echo "force=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run Courthouse Sync Worker (exits <2s while dormant)
+        run: |
+          EXTRA=""
+          if [ "${{ steps.meta.outputs.force }}" = "true" ]; then
+            EXTRA="--force"
+          fi
+          npm run sync:courthouse -- --tz="${{ steps.meta.outputs.tz }}" --slot="${{ steps.meta.outputs.slot }}" --jitter-minutes=25 $EXTRA
+
+      - name: Notify CRON_SECRET-guarded /api/county-sync cache refresher (optional)
+        if: env.PROB8_APP_URL != '' && env.CRON_SECRET != ''
+        run: |
+          curl --fail --silent --show-error -m 15 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "${PROB8_APP_URL%/}/api/county-sync?tz=${{ steps.meta.outputs.tz }}&slot=$(node -e 'console.log(encodeURIComponent(process.argv[1]))' "${{ steps.meta.outputs.slot }}")" \
+            || true

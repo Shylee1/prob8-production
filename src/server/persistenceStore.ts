@@ -65,6 +65,9 @@ export interface PersistedCourthouseState {
   soldPropertiesPurged: number;
   docketsRefreshed: number;
   autoRunsCompleted: number;
+  courthouseSyncPaused?: boolean;
+  activePaidCount?: number;
+  autoResumedAt?: string | null;
   purgedCaseIds: string[];
   reenteredCaseIds: string[];
   updatedCaseMilestones: Array<[string, NonNullable<ReturnType<CourthouseRegistryState['updatedCaseMilestones']['get']>>]>;
@@ -97,6 +100,7 @@ export interface BrainVaultNodeInput {
   vaultPath: string;
   slug: string;
   title: string;
+  summary?: string;
   nodeType: string;
   stateCode?: string;
   countyName?: string;
@@ -104,6 +108,7 @@ export interface BrainVaultNodeInput {
   frontmatter?: Record<string, unknown>;
   markdownBody: string;
   tags?: string[];
+  wikilinks?: string[];
   contentSha256: string;
   lintStatus?: string;
 }
@@ -329,6 +334,9 @@ function serializeSyncState(state: CourthouseRegistryState): PersistedCourthouse
     soldPropertiesPurged: state.soldPropertiesPurged,
     docketsRefreshed: state.docketsRefreshed,
     autoRunsCompleted: state.autoRunsCompleted,
+    courthouseSyncPaused: state.courthouseSyncPaused ?? true,
+    activePaidCount: state.activePaidCount ?? 0,
+    autoResumedAt: state.autoResumedAt ?? null,
     purgedCaseIds: Array.from(state.purgedCaseIds),
     reenteredCaseIds: Array.from(state.reenteredCaseIds),
     updatedCaseMilestones: Array.from(state.updatedCaseMilestones.entries()),
@@ -353,6 +361,9 @@ export function hydrateSyncState(saved?: Partial<PersistedCourthouseState>): Cou
     soldPropertiesPurged: saved.soldPropertiesPurged ?? base.soldPropertiesPurged,
     docketsRefreshed: saved.docketsRefreshed ?? base.docketsRefreshed,
     autoRunsCompleted: saved.autoRunsCompleted ?? base.autoRunsCompleted,
+    courthouseSyncPaused: saved.courthouseSyncPaused ?? true,
+    activePaidCount: saved.activePaidCount ?? 0,
+    autoResumedAt: saved.autoResumedAt ?? null,
     purgedCaseIds: new Set(Array.isArray(saved.purgedCaseIds) ? saved.purgedCaseIds : []),
     reenteredCaseIds: new Set(Array.isArray(saved.reenteredCaseIds) ? saved.reenteredCaseIds : []),
     updatedCaseMilestones: new Map(
@@ -1568,6 +1579,109 @@ export class Prob8PersistenceStore {
     return this.data.notifications.filter((n) => n.userId.toLowerCase() === target).slice(0, limit);
   }
 
+  async markNotificationRead(userEmail: string, notificationId?: string): Promise<number> {
+    const target = userEmail.trim().toLowerCase();
+    let updated = 0;
+    for (const n of this.data.notifications) {
+      if (n.userId.toLowerCase() !== target) continue;
+      if (notificationId && n.id !== notificationId) continue;
+      if (!n.isRead) {
+        n.isRead = true;
+        updated += 1;
+      }
+    }
+    if (isPostgresConfigured()) {
+      if (notificationId) {
+        await queryPg(
+          'UPDATE public.user_notifications SET is_read = TRUE WHERE lower(coalesce(user_email, \'\')) = $1 AND id = $2',
+          [target, notificationId]
+        ).catch(() => null);
+      } else {
+        await queryPg(
+          'UPDATE public.user_notifications SET is_read = TRUE WHERE lower(coalesce(user_email, \'\')) = $1',
+          [target]
+        ).catch(() => null);
+      }
+    }
+    return updated;
+  }
+
+  async getDocketDocumentsForTriage(statusFilter?: 'needs_triage' | 'auto_parsed' | 'triaged') {
+    if (isPostgresConfigured()) {
+      const sql = statusFilter
+        ? 'SELECT * FROM public.docket_documents WHERE triage_status = $1 ORDER BY created_at DESC LIMIT 200'
+        : 'SELECT * FROM public.docket_documents ORDER BY CASE WHEN triage_status = \'needs_triage\' THEN 0 ELSE 1 END, created_at DESC LIMIT 200';
+      const res = await queryPg<Record<string, unknown>>(sql, statusFilter ? [statusFilter] : []).catch(() => null);
+      if (res) {
+        return res.rows.map((r) => ({
+          id: String(r.id),
+          propertyId: r.property_id ? String(r.property_id) : undefined,
+          stateCode: String(r.state_code),
+          countyName: String(r.county_name),
+          caseNumber: String(r.case_number),
+          title: String(r.document_title),
+          documentType: (r.document_type as DocketDocumentRecord['documentType']) || 'probate_filing',
+          filedDate: r.filed_date ? String(r.filed_date) : undefined,
+          sourceUrl: r.source_url ? String(r.source_url) : undefined,
+          sha256: String(r.sha256_hash),
+          extractionMethod: (r.extraction_method as DocketDocumentRecord['extractionMethod']) || 'deterministic_pdf',
+          ocrConfidence: Number(r.ocr_confidence || 0),
+          extractedTextSnippet: r.extracted_text ? String(r.extracted_text) : undefined,
+          triageStatus: (String(r.triage_status || 'auto_parsed') as 'auto_parsed' | 'needs_triage' | 'triaged'),
+        }));
+      }
+    }
+    return this.data.docketDocuments
+      .map((d) => ({
+        ...d,
+        triageStatus: (d.triageStatus || 'auto_parsed') as 'auto_parsed' | 'needs_triage' | 'triaged',
+      }))
+      .filter((d) => !statusFilter || d.triageStatus === statusFilter)
+      .slice(0, 200);
+  }
+
+  async resolveDocketDocumentTriage(
+    sha256: string,
+    patch: { propertyId?: string; caseNumber?: string; title?: string; extractedTextSnippet?: string }
+  ): Promise<boolean> {
+    let found = false;
+    for (const d of this.data.docketDocuments) {
+      if (d.sha256.toLowerCase() !== sha256.toLowerCase()) continue;
+      d.triageStatus = 'triaged';
+      if (patch.propertyId) d.propertyId = patch.propertyId;
+      if (patch.caseNumber) d.caseNumber = patch.caseNumber;
+      if (patch.title) d.title = patch.title;
+      if (patch.extractedTextSnippet) d.extractedTextSnippet = patch.extractedTextSnippet;
+      found = true;
+    }
+    if (isPostgresConfigured()) {
+      const res = await queryPg(
+        `UPDATE public.docket_documents
+         SET triage_status = 'triaged',
+             property_id = COALESCE($2, property_id),
+             case_number = COALESCE($3, case_number),
+             document_title = COALESCE($4, document_title),
+             extracted_text = COALESCE($5, extracted_text)
+         WHERE lower(sha256_hash) = lower($1)`,
+        [
+          sha256,
+          patch.propertyId && UUID_REGEX.test(patch.propertyId) ? patch.propertyId : null,
+          patch.caseNumber || null,
+          patch.title || null,
+          patch.extractedTextSnippet || null,
+        ]
+      ).catch(() => null);
+      if (res && (res.rowCount || 0) > 0) found = true;
+    }
+    return found;
+  }
+
+  getBrainVaultNodes(scope?: string): BrainVaultNodeInput[] {
+    return scope
+      ? this.data.brainVaultNodes.filter((n) => n.vaultScope === scope)
+      : [...this.data.brainVaultNodes];
+  }
+
   async upsertCountyPortals(portals: CountyPortalRecord[]): Promise<void> {
     if (portals.length === 0) return;
     const byId = new Map(this.data.countyPortals.map((p) => [p.id, p]));
@@ -1607,6 +1721,79 @@ export class Prob8PersistenceStore {
         ).catch(() => null);
       }
     }
+  }
+
+  async getCountyPortals(stateCode?: string): Promise<CountyPortalRecord[]> {
+    const filterState = stateCode?.trim().toUpperCase();
+    if (isPostgresConfigured()) {
+      const sql = filterState
+        ? 'SELECT * FROM public.county_portals WHERE state_code = $1 ORDER BY county_name ASC'
+        : 'SELECT * FROM public.county_portals ORDER BY state_code ASC, county_name ASC';
+      const res = await queryPg<{
+        id: string;
+        fips: string | null;
+        state_code: string;
+        county_name: string;
+        timezone: CountyPortalRecord['timezone'];
+        adapter_type: string;
+        is_fee_state: boolean;
+        free_workaround_strategy: string | null;
+        probate_search_url: string;
+        assessor_gis_url: string | null;
+        public_notice_url: string | null;
+        crawl_enabled: boolean;
+        last_crawled_at: string | null;
+        last_status: string;
+        active_listings_count: number;
+      }>(sql, filterState ? [filterState] : []);
+      if (res) {
+        return res.rows.map((r) => ({
+          id: r.id,
+          fips: r.fips || undefined,
+          stateCode: r.state_code,
+          countyName: r.county_name,
+          timezone: r.timezone,
+          adapterType: r.adapter_type,
+          isFeeState: Boolean(r.is_fee_state),
+          freeWorkaroundStrategy: r.free_workaround_strategy || undefined,
+          probateSearchUrl: r.probate_search_url,
+          assessorGisUrl: r.assessor_gis_url || undefined,
+          publicNoticeUrl: r.public_notice_url || undefined,
+          crawlEnabled: Boolean(r.crawl_enabled),
+          lastCrawledAt: r.last_crawled_at ? String(r.last_crawled_at) : undefined,
+          lastStatus: r.last_status,
+          activeListingsCount: Number(r.active_listings_count || 0),
+        }));
+      }
+    }
+    return filterState
+      ? this.data.countyPortals.filter((p) => p.stateCode === filterState)
+      : [...this.data.countyPortals];
+  }
+
+  /**
+   * Counts paying non-admin subscribers (used to keep courthouse sync dormant at $0
+   * until activePaidCount >= 1).
+   */
+  async getActivePaidSubscriberCount(): Promise<number> {
+    const [users, txns] = await Promise.all([this.getUsers(), this.getLedgerTransactions()]);
+    const paidEmails = new Set<string>();
+
+    for (const u of users) {
+      const email = u.email.toLowerCase();
+      if (email === FOUNDER_ADMIN_EMAIL.toLowerCase()) continue;
+      if (u.subscriptionTier === 'pro' || u.subscriptionTier === 'vip_lifetime') {
+        paidEmails.add(email);
+      }
+    }
+    for (const t of txns) {
+      const email = (t.userEmail || '').toLowerCase();
+      if (!email || email === FOUNDER_ADMIN_EMAIL.toLowerCase()) continue;
+      if (t.status === 'paid' && Number(t.grossUsd || 0) > 0) {
+        paidEmails.add(email);
+      }
+    }
+    return paidEmails.size;
   }
 
   async appendCourtMinutes(
@@ -1876,6 +2063,116 @@ export class Prob8PersistenceStore {
       ).catch(() => null);
     }
     return rec;
+  }
+
+  async getComplianceStateRules(): Promise<ComplianceStateRuleRecord[]> {
+    if (isPostgresConfigured()) {
+      const res = await queryPg<{
+        state_code: string;
+        state_name: string;
+        timezone: 'ET' | 'CT' | 'MT' | 'PT';
+        calling_curfew_start: string;
+        calling_curfew_end: string;
+        sunday_calls_prohibited: boolean;
+        max_calls_per_24h: number | null;
+        state_privacy_act: string;
+        biometric_privacy_act: string | null;
+        privacy_opt_out_mandated: boolean;
+        wholesaling_disclosure_required: boolean;
+        bereavement_buffer_days: number;
+        contract_rescission_clause: string;
+        probate_administration_note: string;
+      }>('SELECT * FROM public.compliance_state_rules ORDER BY state_code ASC');
+      if (res && res.rows.length > 0) {
+        return res.rows.map((r) => ({
+          stateCode: r.state_code,
+          stateName: r.state_name,
+          timezone: r.timezone,
+          callingCurfewStart: r.calling_curfew_start,
+          callingCurfewEnd: r.calling_curfew_end,
+          sundayCallsProhibited: Boolean(r.sunday_calls_prohibited),
+          maxCallsPer24h: r.max_calls_per_24h,
+          statePrivacyAct: r.state_privacy_act,
+          biometricPrivacyAct: r.biometric_privacy_act,
+          privacyOptOutMandated: Boolean(r.privacy_opt_out_mandated),
+          wholesalingDisclosureRequired: Boolean(r.wholesaling_disclosure_required),
+          bereavementBufferDays: Number(r.bereavement_buffer_days || 14),
+          contractRescissionClause: r.contract_rescission_clause,
+          probateAdministrationNote: r.probate_administration_note,
+        }));
+      }
+    }
+    return [...this.data.complianceStateRules];
+  }
+
+  async getPrivacyOptOutRequests(requesterEmail?: string): Promise<PrivacyOptOutRequest[]> {
+    const cleanEmail = requesterEmail?.trim().toLowerCase();
+    if (isPostgresConfigured()) {
+      const sql = cleanEmail
+        ? 'SELECT * FROM public.privacy_opt_out_requests WHERE LOWER(requester_email) = $1 ORDER BY created_at DESC LIMIT 200'
+        : 'SELECT * FROM public.privacy_opt_out_requests ORDER BY created_at DESC LIMIT 200';
+      const res = await queryPg<{
+        id: string;
+        requester_email: string;
+        state_code: string;
+        request_type: PrivacyOptOutRequest['requestType'];
+        target_phone_or_address: string | null;
+        status: PrivacyOptOutRequest['status'];
+        notes: string | null;
+        created_at: string;
+        resolved_at: string | null;
+      }>(sql, cleanEmail ? [cleanEmail] : []);
+      if (res) {
+        return res.rows.map((r) => ({
+          id: r.id,
+          requesterEmail: r.requester_email,
+          stateCode: r.state_code,
+          requestType: r.request_type,
+          targetPhoneOrAddress: r.target_phone_or_address || undefined,
+          status: r.status,
+          notes: r.notes || undefined,
+          createdAt: String(r.created_at),
+          resolvedAt: r.resolved_at ? String(r.resolved_at) : undefined,
+        }));
+      }
+    }
+    return cleanEmail
+      ? this.data.privacyOptOutRequests.filter((r) => r.requesterEmail.toLowerCase() === cleanEmail)
+      : [...this.data.privacyOptOutRequests];
+  }
+
+  async getLegalAcceptances(userEmail?: string): Promise<LegalAcceptanceRecord[]> {
+    const cleanEmail = userEmail?.trim().toLowerCase();
+    if (isPostgresConfigured()) {
+      const sql = cleanEmail
+        ? 'SELECT * FROM public.legal_acceptances WHERE LOWER(user_email) = $1 ORDER BY accepted_at DESC LIMIT 100'
+        : 'SELECT * FROM public.legal_acceptances ORDER BY accepted_at DESC LIMIT 200';
+      const res = await queryPg<{
+        id: string;
+        user_email: string;
+        agreement_type: LegalAcceptanceRecord['agreementType'];
+        state_code: string;
+        version_hash: string;
+        ip_address: string | null;
+        user_agent: string | null;
+        accepted_at: string;
+      }>(sql, cleanEmail ? [cleanEmail] : []);
+      if (res) {
+        return res.rows.map((r) => ({
+          id: r.id,
+          userEmail: r.user_email,
+          agreementType: r.agreement_type,
+          stateCode: r.state_code,
+          versionHash: r.version_hash,
+          ipAddress: r.ip_address || undefined,
+          userAgent: r.user_agent || undefined,
+          acceptedAt: String(r.accepted_at),
+        }));
+      }
+    }
+    return cleanEmail
+      ? this.data.legalAcceptances.filter((r) => r.userEmail.toLowerCase() === cleanEmail)
+      : [...this.data.legalAcceptances];
   }
 
   async recordSearchTelemetry(ev: {

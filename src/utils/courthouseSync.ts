@@ -69,6 +69,9 @@ export interface CourthouseRegistryState {
     addedAt: string;
   }>;
   autoRunsCompleted: number;
+  courthouseSyncPaused?: boolean;
+  activePaidCount?: number;
+  autoResumedAt?: string | null;
   syncHistory: CourthouseSyncRunRecord[];
 }
 
@@ -193,8 +196,36 @@ export function createInitialCourthouseState(baseNationwideActive = 153): Courth
     updatedCaseMilestones: new Map(),
     ingestedExtraSeeds: [],
     autoRunsCompleted: 1,
+    courthouseSyncPaused: true,
+    activePaidCount: 0,
+    autoResumedAt: null,
     syncHistory: [initialRun],
   };
+}
+
+/**
+ * Dormant-until-paid-subscriber-#1 gate (§4.1):
+ * Keeps courthouseSyncPaused = true ($0 wasted compute) while activePaidCount === 0,
+ * and automatically flips courthouseSyncPaused = false the instant activePaidCount >= 1.
+ */
+export function evaluateDormantAutoResume(
+  state: CourthouseRegistryState,
+  activePaidCount: number
+): { paused: boolean; resumedNow: boolean; activePaidCount: number } {
+  const safeCount = Math.max(0, Math.floor(Number(activePaidCount || 0)));
+  state.activePaidCount = safeCount;
+
+  if (state.courthouseSyncPaused === undefined) {
+    state.courthouseSyncPaused = true;
+  }
+
+  if (state.courthouseSyncPaused && safeCount >= 1) {
+    state.courthouseSyncPaused = false;
+    state.autoResumedAt = new Date().toISOString();
+    return { paused: false, resumedNow: true, activePaidCount: safeCount };
+  }
+
+  return { paused: Boolean(state.courthouseSyncPaused), resumedNow: false, activePaidCount: safeCount };
 }
 
 export function executeCourthouseSyncCycle(

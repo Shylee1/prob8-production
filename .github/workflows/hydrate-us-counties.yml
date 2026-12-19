@@ -1,0 +1,55 @@
+name: Hydrate US Counties & Seed Chunks
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_hydrate:
+        description: "Force hydration even while courthouseSyncPaused=true (pre-launch seed)"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      write_chunks:
+        description: "Regenerate <95MB gzipped JSONL chunks in data/seed-chunks"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: read
+
+jobs:
+  hydrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      NODE_ENV: production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Prob8 US County Hydration CLI
+        run: |
+          ARGS=""
+          if [ "${{ inputs.force_hydrate }}" = "true" ]; then
+            ARGS="$ARGS --force-hydrate"
+          fi
+          if [ "${{ inputs.write_chunks }}" = "true" ]; then
+            ARGS="$ARGS --write-chunks"
+          fi
+          npm run hydrate:us -- $ARGS

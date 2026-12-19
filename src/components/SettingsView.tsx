@@ -5,7 +5,6 @@ import {
   Cpu,
   Download,
   KeyRound,
-  Link2,
   LogOut,
   Mail,
   Moon,
@@ -37,6 +36,9 @@ import {
   validatePromoCode,
 } from '../utils/paymentAdapter';
 
+import { US_STATES } from '../utils/usStates';
+import { PrivacyRightsPanel } from './PrivacyRightsPanel';
+
 interface SettingsViewProps {
   profile: UserProfile;
   isDark: boolean;
@@ -47,6 +49,7 @@ interface SettingsViewProps {
   onCheckoutPlan: (plan: 'pro' | 'vip_lifetime', isTrial?: boolean, promoCode?: string) => void;
   onOpenAffiliatePortal: () => void;
   onOpenSupport?: () => void;
+  onOpenLegal?: () => void;
   onSignOut: () => void;
 }
 
@@ -71,6 +74,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onCheckoutPlan,
   onOpenAffiliatePortal,
   onOpenSupport,
+  onOpenLegal,
   onSignOut,
 }) => {
   const safeAiConfig = profile?.aiConfig ?? {
@@ -135,6 +139,81 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [ollamaRunning, setOllamaRunning] = useState<boolean>(false);
   const [isAutoInstallingOllama, setIsAutoInstallingOllama] = useState<boolean>(false);
+
+  // §7.1 Investor Profile, Home State, Company Logo, Default Underwriting & Security/MFA
+  const [editFullName, setEditFullName] = useState(profile?.fullName || '');
+  const [editCompanyName, setEditCompanyName] = useState(profile?.companyName || '');
+  const [editHomeState, setEditHomeState] = useState(profile?.homeState || 'OH');
+  const [uwFlipMaoPct, setUwFlipMaoPct] = useState<number>(profile?.defaultUnderwritingAssumptions?.flipMaoPct ?? 70);
+  const [uwRehabContingencyPct, setUwRehabContingencyPct] = useState<number>(profile?.defaultUnderwritingAssumptions?.rehabContingencyPct ?? 15);
+  const [uwClosingPct, setUwClosingPct] = useState<number>(profile?.defaultUnderwritingAssumptions?.closingCostPct ?? 3);
+  const [uwHoldingMonths, setUwHoldingMonths] = useState<number>(profile?.defaultUnderwritingAssumptions?.holdingMonths ?? 6);
+  const [uwRefiLtvPct, setUwRefiLtvPct] = useState<number>(profile?.defaultUnderwritingAssumptions?.refiLtvPct ?? 75);
+  const [uwVacancyRatePct, setUwVacancyRatePct] = useState<number>(profile?.defaultUnderwritingAssumptions?.vacancyRatePct ?? 8);
+  const [profileSavedMsg, setProfileSavedMsg] = useState<string | null>(null);
+  const [activeSessions, setActiveSessions] = useState<Array<{ id: string; userAgent?: string; createdAt?: string }>>([]);
+  const [securityMsg, setSecurityMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch('/api/auth/sessions')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { sessions?: Array<{ id: string; userAgent?: string; createdAt?: string }> } | null) => {
+        if (active && Array.isArray(data?.sessions)) {
+          setActiveSessions(data!.sessions!);
+        }
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveInvestorProfile = () => {
+    onUpdateProfile({
+      fullName: editFullName.trim() || profile.fullName,
+      companyName: editCompanyName.trim(),
+      homeState: editHomeState,
+      defaultUnderwritingAssumptions: {
+        flipMaoPct: Number(uwFlipMaoPct) || 70,
+        rehabContingencyPct: Number(uwRehabContingencyPct) || 15,
+        holdingMonths: Number(uwHoldingMonths) || 6,
+        refiLtvPct: Number(uwRefiLtvPct) || 75,
+        closingCostPct: Number(uwClosingPct) || 3,
+        vacancyRatePct: Number(uwVacancyRatePct) || 8,
+      },
+    });
+    setProfileSavedMsg(`Saved profile & Home State (${editHomeState}). Discover & compliance updated.`);
+  };
+
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setProfileSavedMsg('Upload a PNG, JPEG, or WebP logo file.');
+      return;
+    }
+    if (file.size > 250 * 1024) {
+      setProfileSavedMsg('Logo file must be 250 KB or smaller.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
+        onUpdateProfile({ companyLogoUrl: reader.result });
+        setProfileSavedMsg('Company logo saved for LOIs & contracts.');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRevokeSession = async (sessionId: string) => {
+    const resp = await apiFetch(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+    if (resp.ok) {
+      setActiveSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setSecurityMsg('Revoked session cleanly.');
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -485,26 +564,17 @@ Quick Install Options:
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-            Settings, Free AI Engine &amp; User Email
+            Investor Account, Compliance &amp; Settings
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Signed in as <span className="font-mono font-semibold">{profile?.email || 'Investor'}</span> · Affiliate Code{' '}
+            Signed in as <span className="font-mono font-semibold">{profile?.email || 'Investor'}</span> · Home State{' '}
             <span className="font-mono font-semibold text-[#0B6B56] dark:text-[#8DF4D6]">
-              {profile?.affiliateCode || 'P8PARTNER'}
+              {profile?.homeState || 'OH'}
             </span>
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenAffiliatePortal}
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#0B6B56]/30 dark:border-[#4ECBA8]/30 bg-[#E8FAF4] dark:bg-[#4ECBA8]/15 px-3.5 text-xs font-semibold text-[#0B6B56] dark:text-[#8DF4D6] hover:bg-[#085443]/20"
-          >
-            <Link2 className="h-4 w-4" />
-            Affiliate Portal (30% Recurring)
-          </button>
-
           <button
             type="button"
             onClick={onToggleTheme}
@@ -524,6 +594,119 @@ Quick Install Options:
           </button>
         </div>
       </div>
+
+      {/* §7.1 Profile, Home State, Company Logo & Default Underwriting */}
+      <section className="rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Profile, Home State &amp; LOI Branding
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Updating your Home State automatically re-localizes Discover auto-zoom and state compliance rules.
+            </p>
+          </div>
+          {profileSavedMsg && (
+            <span className="text-xs font-semibold text-[#0B6B56] dark:text-[#8DF4D6]">{profileSavedMsg}</span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Full Name</span>
+            <input value={editFullName} onChange={(e) => setEditFullName(e.target.value)} className="w-full h-10 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 text-sm" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Company Name (LOIs)</span>
+            <input value={editCompanyName} onChange={(e) => setEditCompanyName(e.target.value)} placeholder="Your Acquisitions LLC" className="w-full h-10 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 text-sm" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Home State</span>
+            <select value={editHomeState} onChange={(e) => setEditHomeState(e.target.value)} className="w-full h-10 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 text-sm">
+              {US_STATES.map((st) => (
+                <option key={st.code} value={st.code}>{st.code} — {st.name}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs border-t border-[#E2EBEB] dark:border-[#172A46] pt-3">
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Flip MAO % ARV</span>
+            <input type="number" min={30} max={95} value={uwFlipMaoPct} onChange={(e) => setUwFlipMaoPct(Number(e.target.value))} className="w-full h-10 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 font-mono text-sm" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Rehab Contingency %</span>
+            <input type="number" min={0} max={50} value={uwRehabContingencyPct} onChange={(e) => setUwRehabContingencyPct(Number(e.target.value))} className="w-full h-10 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 font-mono text-sm" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Holding (Months)</span>
+            <input type="number" min={1} max={36} value={uwHoldingMonths} onChange={(e) => setUwHoldingMonths(Number(e.target.value))} className="w-full h-10 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 font-mono text-sm" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Refi LTV %</span>
+            <input type="number" min={40} max={90} value={uwRefiLtvPct} onChange={(e) => setUwRefiLtvPct(Number(e.target.value))} className="w-full h-10 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 font-mono text-sm" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Closing Cost %</span>
+            <input type="number" min={0} max={15} step={0.5} value={uwClosingPct} onChange={(e) => setUwClosingPct(Number(e.target.value))} className="w-full h-10 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 font-mono text-sm" />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Vacancy Rate %</span>
+            <input type="number" min={0} max={30} value={uwVacancyRatePct} onChange={(e) => setUwVacancyRatePct(Number(e.target.value))} className="w-full h-10 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-3 font-mono text-sm" />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex items-center gap-3 text-xs">
+            {profile?.companyLogoUrl && (
+              <img src={profile.companyLogoUrl} alt="Company logo preview" className="h-9 w-9 rounded-lg border border-[#E2EBEB] object-contain bg-white" />
+            )}
+            <label className="inline-flex h-10 cursor-pointer items-center rounded-xl border border-[#E2EBEB] dark:border-[#172A46] px-3.5 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800">
+              Upload LOI Logo (PNG/JPG ≤250KB)
+              <input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleLogoUpload} className="sr-only" />
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveInvestorProfile}
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#0B6B56] dark:bg-[#4ECBA8] px-4 text-xs font-bold text-white dark:text-[#050911]"
+          >
+            <Check className="h-4 w-4" />
+            Save Profile &amp; Assumptions
+          </button>
+        </div>
+      </section>
+
+      {/* §7.1 Security, TOTP 2FA/MFA Status & Active Sessions */}
+      <section className="rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] p-6 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-[#0B6B56] dark:text-[#8DF4D6]" />
+              Security, TOTP 2FA/MFA &amp; Active Sessions
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              2FA Status: <strong>{profile?.mfaEnabled ? 'Enabled (TOTP)' : 'Ready to enroll via /api/auth/mfa/enroll'}</strong> · {activeSessions.length} active session(s)
+            </p>
+          </div>
+          {securityMsg && <span className="text-xs font-semibold text-[#0B6B56] dark:text-[#8DF4D6]">{securityMsg}</span>}
+        </div>
+        {activeSessions.length > 0 && (
+          <div className="divide-y divide-[#E2EBEB] dark:divide-[#172A46] text-xs">
+            {activeSessions.slice(0, 8).map((s) => (
+              <div key={s.id} className="flex items-center justify-between gap-2 py-2">
+                <span className="truncate font-mono text-slate-600 dark:text-slate-300">
+                  {s.id.slice(0, 12)} · {s.userAgent?.slice(0, 48) || 'Browser session'}
+                </span>
+                <button type="button" onClick={() => void handleRevokeSession(s.id)} className="shrink-0 rounded-lg border border-rose-500/35 px-2.5 py-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30">
+                  Revoke
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* 1. No-Code Plug & Play AI Setup */}
       <section className="rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] p-6 space-y-5">
@@ -1164,8 +1347,8 @@ Quick Install Options:
               },
               {
                 key: 'affiliateAndSecurity',
-                label: 'Affiliate Payout & Security Alerts',
-                desc: 'Commission milestones, payouts, password & session notices.',
+                label: 'Account Security & Session Alerts',
+                desc: 'Password changes, 2FA events, and new device session notices.',
               },
             ] as Array<{ key: keyof NotificationPreferences; label: string; desc: string }>
           ).map((item) => {
@@ -1194,6 +1377,8 @@ Quick Install Options:
           })}
         </div>
       </section>
+
+      <PrivacyRightsPanel profile={profile} onOpenLegal={onOpenLegal} />
     </div>
   );
 };

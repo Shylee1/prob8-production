@@ -1,4 +1,5 @@
-import type { CountyResource, PropertyRecord } from '../types';
+import type { CountyResource, PropertyRecord } from '../types.ts';
+import { buildStateClosingGuardrails, type ClosingGuardrailOptions } from './outreachGuardrails.ts';
 
 const STATE_PROBATE_RULES: Record<
   string,
@@ -179,9 +180,18 @@ export function getCountyResourcesForProperty(property: PropertyRecord): CountyR
   return base;
 }
 
-export function buildLocalizedLoiTemplate(property: PropertyRecord, offerPrice: number, earnestMoney = 2500, closingDays = 21): string {
+export function buildLocalizedLoiTemplate(
+  property: PropertyRecord,
+  offerPrice: number,
+  earnestMoney = 2500,
+  closingDays = 21,
+  options: ClosingGuardrailOptions = {}
+): string {
   const today = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-  return `LETTER OF INTENT TO PURCHASE REAL ESTATE (PROBATE ESTATE)
+  const guardrails = buildStateClosingGuardrails(property.state, options);
+
+  const sections: string[] = [
+    `LETTER OF INTENT TO PURCHASE REAL ESTATE (PROBATE ESTATE)
 
 Date: ${today}
 To: ${property.executorName || 'Personal Representative'}, Personal Representative / Executor of ${property.decedentName || 'Estate'}
@@ -200,10 +210,34 @@ Buyer will deposit $${earnestMoney.toLocaleString()} earnest money with a licens
 
 4. CLOSING TIMELINE & PROBATE CONTINGENCY
 Closing to occur within ${closingDays} calendar days, or immediately upon issuance of Court Order / Letters Testamentary confirming Personal Representative authority in ${property.county}, ${property.state}.
+${guardrails.probateContingencyClause}
 
 5. CLOSING COSTS
 Buyer agrees to pay standard title policy premiums and escrow settlement fees so the Estate nets the stated proceeds (subject only to prorated property taxes and existing liens of record).
 
+6. ATTORNEY-REVIEW & STATUTORY RESCISSION NOTICE (${guardrails.propertyState})
+${guardrails.attorneyReviewClause}`,
+  ];
+
+  let nextSectionNum = 7;
+
+  if (guardrails.wholesaleDisclosureTitle && guardrails.wholesaleDisclosureBody) {
+    sections.push(`${nextSectionNum}. ${guardrails.wholesaleDisclosureTitle}
+${guardrails.wholesaleDisclosureBody}`);
+    nextSectionNum += 1;
+  }
+
+  if (guardrails.fincenChecklistRequired && guardrails.fincenChecklistItems.length > 0) {
+    const checklist = guardrails.fincenChecklistItems.map((item, idx) => `   [ ] ${idx + 1}. ${item}`).join('\n');
+    sections.push(`${nextSectionNum}. FINCEN RESIDENTIAL REAL ESTATE REPORTING CHECKLIST (CASH LLC / TRUST TRANSFEREE)
+${checklist}`);
+  }
+
+  sections.push(`IMPORTANT LEGAL NOTICE
+This draft is a software-generated template for informational convenience only and does not constitute legal, brokerage, tax, or appraisal advice. Consult a licensed ${guardrails.propertyState} real estate/probate attorney prior to execution.
+
 Submitted Respectfully,
-Buyer / Acquisition Partner`;
+Buyer / Acquisition Partner`);
+
+  return sections.join('\n\n');
 }

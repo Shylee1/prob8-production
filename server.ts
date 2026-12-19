@@ -33,8 +33,22 @@ import {
   US_SYNC_TIMEZONES,
   checkScheduledCourthouseSlot,
   createInitialCourthouseState,
+  evaluateDormantAutoResume,
   executeCourthouseSyncCycle,
 } from './src/utils/courthouseSync.ts';
+import {
+  AUTO_SKIP_TRACE_ON_INGESTION,
+  buildBaselineCountyPortalRegistry,
+  getAdapterAuditSummary,
+} from './src/server/probateAdapters.ts';
+import { computeDeltaBatch } from './src/server/deltaDiffEngine.ts';
+import { extractProbateDocumentDeterministic } from './src/server/documentExtractor.ts';
+import {
+  buildCanonicalPropertyVaultTree,
+  runVaultLint,
+  searchVaultNodesBm25,
+  type VaultScope,
+} from './src/server/secondBrainVaults.ts';
 import {
   sanitizeEmail,
   sanitizeObjectDeep,
@@ -48,6 +62,7 @@ import {
 import type {
   AffiliateReferral,
   CustomIntegration,
+  DocketDocumentRecord,
   LedgerTransaction,
   PartnerPortfolio,
   PaymentProcessorConfig,
@@ -58,6 +73,7 @@ import type {
   SubscriptionTier,
   SupportTicket,
   SupportTicketStatus,
+  UserNotificationRecord,
 } from './src/types.ts';
 import {
   FOUNDER_ADMIN_EMAIL,
@@ -72,7 +88,29 @@ import {
   verifyPasswordScrypt,
 } from './src/server/passwordAuth.ts';
 import { parseCookieHeader, SecurityAndAuditEngine, type ActiveSessionRecord } from './src/server/securityEngine.ts';
+import {
+  AFFILIATE_SESSION_COOKIE,
+  IsolatedAffiliateAuthStore,
+  compute1099NecStatus,
+  getAffiliateSessionFromCookieHeader,
+  issueAffiliateSessionToken,
+  renderOfflineAffiliateQrSvg,
+  type AffiliateAccountRecord,
+  type AffiliateSessionPayload,
+} from './src/server/affiliateAuth.ts';
 import { buildDisasterRecoveryBackup, ensureSeededFromRepoChunks } from './src/server/seedBootstrapper.ts';
+import { createEngineRouter } from './src/server/engineRoutes.ts';
+import { renderPublicSitePage } from './src/server/publicSiteRenderer.ts';
+import { isValidUsStateCode } from './src/utils/usStates.ts';
+import {
+  ALL_51_STATE_COMPLIANCE_RULES,
+  PLATFORM_LEGAL_VERSION_HASH,
+} from './src/utils/stateComplianceMatrix.ts';
+import {
+  buildStateClosingGuardrails,
+  evaluateOutreachCompliance,
+  type OutreachChannel,
+} from './src/utils/outreachGuardrails.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -178,6 +216,7 @@ const geocodeResponseCache = new EnterpriseLruTtlCache<GeoCenter>(2500, 300_000)
 
 const persistenceStore = new Prob8PersistenceStore();
 const securityEngine = new SecurityAndAuditEngine();
+const affiliateAuthStore = new IsolatedAffiliateAuthStore();
 const syncState = persistenceStore.syncStateInstance;
 const sseClients = new Set<Response>();
 
@@ -198,8 +237,26 @@ async function runCourthouseSyncAndPurge(
     timezone?: 'ET' | 'CT' | 'MT' | 'PT' | 'ALL';
     livePurgedCases?: string[];
     reenteredCases?: string[];
+    forceEvenIfPaused?: boolean;
   }
 ) {
+  const activePaidCount = await persistenceStore.getActivePaidSubscriberCount();
+  const dormancy = evaluateDormantAutoResume(syncState, activePaidCount);
+  if (dormancy.resumedNow) {
+    await persistenceStore.persistSyncState();
+  }
+  if (dormancy.paused && !options?.forceEvenIfPaused) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'courthouse_sync_paused_awaiting_first_paid_subscriber',
+      courthouseSyncPaused: true,
+      activePaidCount,
+      autoSkipTraceOnIngestion: AUTO_SKIP_TRACE_ON_INGESTION,
+      totalCountiesCovered: TOTAL_US_COUNTIES,
+    };
+  }
+
   let liveAdded: number | undefined;
   let liveUpdated: number | undefined;
   let livePurgedCases: string[] | undefined = options?.livePurgedCases;
@@ -393,6 +450,48 @@ export function createProb8App(): Express {
       if (!isCsrfOriginValid(req)) return null;
     }
     return securityEngine.verifySessionTokenAsync(token);
+  }
+
+  function setAffiliateAuthCookie(req: Request, res: Response, token: string): void {
+    const secure = isHttpsRequest(req);
+    const cookieAttrs = secure
+      ? 'HttpOnly; Secure; SameSite=None; Partitioned; Path=/'
+      : 'HttpOnly; SameSite=Lax; Path=/';
+    res.setHeader('Set-Cookie', [
+      `${AFFILIATE_SESSION_COOKIE}=${encodeURIComponent(token)}; ${cookieAttrs}; Max-Age=604800`,
+    ]);
+  }
+
+  function clearAffiliateAuthCookie(req: Request, res: Response): void {
+    const secure = isHttpsRequest(req);
+    const cookieAttrs = secure
+      ? 'HttpOnly; Secure; SameSite=None; Partitioned; Path=/'
+      : 'HttpOnly; SameSite=Lax; Path=/';
+    res.setHeader('Set-Cookie', [
+      `${AFFILIATE_SESSION_COOKIE}=; ${cookieAttrs}; Max-Age=0`,
+    ]);
+  }
+
+  function getVerifiedAffiliateSession(req: Request): AffiliateSessionPayload | null {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !isCsrfOriginValid(req)) {
+      return null;
+    }
+    return getAffiliateSessionFromCookieHeader(req.headers.cookie);
+  }
+
+  function toPublicAffiliateAccount(account: AffiliateAccountRecord) {
+    return {
+      id: account.id,
+      email: account.email,
+      fullName: account.fullName,
+      stateOfResidence: account.stateOfResidence,
+      referralCode: account.referralCode,
+      payoutMethod: account.payoutMethod,
+      payoutDestination: account.payoutDestination,
+      taxFormType: account.taxFormType,
+      signedAt: account.signedAt,
+      mfaEnabled: account.mfaEnabled,
+    };
   }
 
   async function isVerifiedFounderAdmin(req: Request): Promise<boolean> {
@@ -1764,6 +1863,14 @@ export function createProb8App(): Express {
       affiliateCode: affiliateCode ? String(affiliateCode).trim() : undefined,
     });
 
+    if (status === 'paid' && finalGross > 0) {
+      const paidCount = await persistenceStore.getActivePaidSubscriberCount();
+      const autoWake = evaluateDormantAutoResume(syncState, paidCount);
+      if (autoWake.resumedNow) {
+        await persistenceStore.persistSyncState();
+      }
+    }
+
     securityEngine.appendAuditLog({
       actorEmail: session.email,
       actorRole: session.role,
@@ -1855,6 +1962,13 @@ export function createProb8App(): Express {
       affiliateCode: body.affiliateCode ? sanitizeText(body.affiliateCode, 40) : undefined,
       externalOrderId: body.externalOrderId ? sanitizeText(body.externalOrderId, 80) : undefined,
     });
+    if (status === 'paid' && Number.isFinite(gross) && gross > 0) {
+      const paidCount = await persistenceStore.getActivePaidSubscriberCount();
+      const autoWake = evaluateDormantAutoResume(syncState, paidCount);
+      if (autoWake.resumedNow) {
+        await persistenceStore.persistSyncState();
+      }
+    }
     securityEngine.appendAuditLog({
       actorEmail: email,
       actorRole: 'webhook',
@@ -2055,11 +2169,18 @@ export function createProb8App(): Express {
     res.type('text/plain').send(configSummary);
   });
 
-  app.get('/api/county-sync/status', (_req: Request, res: Response) => {
+  app.get('/api/county-sync/status', async (_req: Request, res: Response) => {
+    const activePaidCount = await persistenceStore.getActivePaidSubscriberCount();
+    const adapterSummary = getAdapterAuditSummary();
     res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
     res.json({
       ok: true,
       slot: syncState.lastSlot,
+      courthouseSyncPaused: syncState.courthouseSyncPaused ?? true,
+      activePaidCount,
+      autoResumedAt: syncState.autoResumedAt ?? null,
+      autoSkipTraceOnIngestion: AUTO_SKIP_TRACE_ON_INGESTION,
+      adapterCount: adapterSummary.totalAdapters,
       statesCovered: syncState.statesCovered,
       countiesScanned: syncState.countiesScanned,
       totalCountiesUs: TOTAL_US_COUNTIES,
@@ -2077,10 +2198,79 @@ export function createProb8App(): Express {
     });
   });
 
+  app.get('/api/county-sync/adapters', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const existingPortals = await persistenceStore.getCountyPortals();
+    const portals = existingPortals.length > 0 ? existingPortals : buildBaselineCountyPortalRegistry();
+    res.json({
+      ok: true,
+      ...getAdapterAuditSummary(),
+      portalCount: portals.length,
+      portals,
+    });
+  });
+
+  app.post('/api/county-sync/delta-diff', async (req: Request, res: Response) => {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    const hasValidCron = Boolean(cronSecret && req.headers.authorization === `Bearer ${cronSecret}`);
+    if (!hasValidCron && !isAdmin) {
+      res.status(403).json({ ok: false, error: 'Founder admin or CRON_SECRET authorization required.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      records?: PropertyRecord[];
+      apply?: boolean;
+      sourceLabel?: string;
+    };
+    if (!Array.isArray(body.records)) {
+      res.status(400).json({ ok: false, error: 'records array is required.' });
+      return;
+    }
+    const cappedRecords = body.records.slice(0, 500);
+    const existing = await persistenceStore.getAllProperties();
+    const diff = computeDeltaBatch(existing, cappedRecords, {
+      sourceLabel: sanitizeText(body.sourceLabel || 'Delta SHA-256 Sync', 120),
+    });
+
+    if (body.apply) {
+      if (diff.toUpsert.length > 0) {
+        await persistenceStore.upsertProperties(diff.toUpsert, false);
+      }
+      if (diff.newMinutes.length > 0) {
+        await persistenceStore.appendCourtMinutes(diff.newMinutes);
+      }
+      if (diff.newDocuments.length > 0) {
+        await persistenceStore.appendDocketDocuments(diff.newDocuments);
+      }
+      searchResponseCache.clear();
+      securityEngine.appendAuditLog({
+        actorEmail: isAdmin ? FOUNDER_ADMIN_EMAIL : 'cron_worker',
+        actorRole: isAdmin ? 'founder_admin' : 'system_worker',
+        action: 'county_sync.delta_diff_applied',
+        resourceType: 'courthouse_sync',
+        ipAddress: getClientIp(req),
+        details: diff.stats as unknown as Record<string, unknown>,
+      });
+    }
+
+    res.json({
+      ok: true,
+      applied: Boolean(body.apply),
+      stats: diff.stats,
+      changeEvents: diff.changeEvents.slice(0, 200),
+    });
+  });
+
   app.get('/api/county-sync', async (req: Request, res: Response) => {
     const cronSecret = process.env.CRON_SECRET?.trim();
     const isAdmin = await isVerifiedFounderAdmin(req);
-    if (cronSecret && req.headers.authorization !== `Bearer ${cronSecret}` && !isAdmin) {
+    const hasValidCron = Boolean(cronSecret && req.headers.authorization === `Bearer ${cronSecret}`);
+    if (!hasValidCron && !isAdmin) {
       res.status(401).json({ ok: false, error: 'Unauthorized cron trigger.' });
       return;
     }
@@ -2111,6 +2301,7 @@ export function createProb8App(): Express {
         timezone: safeTz,
         livePurgedCases: Array.isArray(simulateUnavailableCases) ? simulateUnavailableCases : undefined,
         reenteredCases: Array.isArray(simulateReenteredCases) ? simulateReenteredCases : undefined,
+        forceEvenIfPaused: true,
       }
     );
     securityEngine.appendAuditLog({
@@ -2119,7 +2310,7 @@ export function createProb8App(): Express {
       action: 'admin.county_sync_triggered',
       resourceType: 'courthouse_sync',
       ipAddress: getClientIp(req),
-      details: { timezone: safeTz, purgedCount: result.soldPropertiesPurged },
+      details: { timezone: safeTz, purgedCount: 'soldPropertiesPurged' in result ? result.soldPropertiesPurged : 0 },
     });
     res.json(result);
   });
@@ -2466,6 +2657,248 @@ export function createProb8App(): Express {
       details: { count: saved.length },
     });
     res.json({ ok: true, affiliates: saved });
+  });
+
+  // =========================================================================
+  // ISOLATED AFFILIATE PARTNER AUTH & PORTAL (prob8_affiliate_session only)
+  // =========================================================================
+  app.get('/api/affiliate/auth/me', (req: Request, res: Response) => {
+    setPrivateNoIndexHeaders(res);
+    const affSession = getVerifiedAffiliateSession(req);
+    if (!affSession) {
+      res.status(401).json({ ok: false, error: 'Affiliate sign-in required.' });
+      return;
+    }
+    const account = affiliateAuthStore.getById(affSession.affiliateId);
+    if (!account) {
+      clearAffiliateAuthCookie(req, res);
+      res.status(401).json({ ok: false, error: 'Affiliate session expired.' });
+      return;
+    }
+    res.json({ ok: true, account: toPublicAffiliateAccount(account) });
+  });
+
+  app.post('/api/affiliate/auth/register', checkoutRateLimiter, async (req: Request, res: Response) => {
+    setPrivateNoIndexHeaders(res);
+    if (!isCsrfOriginValid(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    const existing = await persistenceStore.getAffiliates();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const result = affiliateAuthStore.register({
+      fullName: String(body.fullName || ''),
+      email: String(body.email || ''),
+      password: String(body.password || ''),
+      stateOfResidence: String(body.stateOfResidence || 'OH'),
+      referralCode: String(body.referralCode || ''),
+      payoutMethod: body.payoutMethod === 'ACH Bank Transfer' ? 'ACH Bank Transfer' : 'PayPal',
+      payoutDestination: String(body.payoutDestination || ''),
+      taxFormType: body.taxFormType === 'W-8BEN' ? 'W-8BEN' : 'W-9',
+      signedFullName: String(body.signedFullName || ''),
+      signedStateAgreement: Boolean(body.signedStateAgreement),
+      signedFtcDisclosure: Boolean(body.signedFtcDisclosure),
+      signedTaxForm: Boolean(body.signedTaxForm),
+      existingCodes: existing.map((a) => a.referralCode),
+    });
+    if (!result.ok || !result.account) {
+      res.status(400).json({ ok: false, error: result.error || 'Could not register affiliate account.' });
+      return;
+    }
+    const account = result.account;
+    const alreadyInLedger = existing.some(
+      (a) =>
+        a.partnerEmail.toLowerCase() === account.email.toLowerCase() ||
+        a.referralCode.toUpperCase() === account.referralCode.toUpperCase()
+    );
+    if (!alreadyInLedger) {
+      const newPartnerRecord: AffiliateReferral = {
+        id: account.id,
+        partnerName: account.fullName,
+        partnerEmail: account.email,
+        stateOfResidence: account.stateOfResidence,
+        payoutMethod: account.payoutMethod,
+        payoutDestination: account.payoutDestination,
+        taxFormType: account.taxFormType,
+        signedFullName: account.signedFullName,
+        signedStateAgreement: account.signedStateAgreement,
+        signedFtcDisclosure: account.signedFtcDisclosure,
+        signedTaxForm: account.signedTaxForm,
+        signedAt: account.signedAt,
+        referralCode: account.referralCode,
+        clicks: 0,
+        signups: 0,
+        activeProConversions: 0,
+        lifetimeConversions: 0,
+        commissionRatePct: 25,
+        lifetimeFlatCommissionUsd: 250,
+        commissionsOwedUsd: 0,
+        monthlyPayoutUsd: 0,
+        totalPaidUsd: 0,
+        payoutHistory: [],
+      };
+      await persistenceStore.saveAffiliates([...existing, newPartnerRecord]);
+    }
+    const token = issueAffiliateSessionToken(account);
+    setAffiliateAuthCookie(req, res, token);
+    securityEngine.appendAuditLog({
+      actorEmail: account.email,
+      actorRole: 'affiliate',
+      action: 'affiliate.registered',
+      resourceType: 'affiliate_account',
+      resourceId: account.id,
+      ipAddress: getClientIp(req),
+      details: { referralCode: account.referralCode, stateOfResidence: account.stateOfResidence },
+    });
+    res.status(201).json({ ok: true, account: toPublicAffiliateAccount(account) });
+  });
+
+  app.post('/api/affiliate/auth/login', checkoutRateLimiter, (req: Request, res: Response) => {
+    setPrivateNoIndexHeaders(res);
+    if (!isCsrfOriginValid(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    const body = (req.body || {}) as { email?: string; password?: string };
+    const result = affiliateAuthStore.authenticate(String(body.email || ''), String(body.password || ''));
+    if (!result.ok || !result.account) {
+      res.status(401).json({ ok: false, error: result.error || 'Invalid affiliate credentials.' });
+      return;
+    }
+    const token = issueAffiliateSessionToken(result.account);
+    setAffiliateAuthCookie(req, res, token);
+    securityEngine.appendAuditLog({
+      actorEmail: result.account.email,
+      actorRole: 'affiliate',
+      action: 'affiliate.login',
+      resourceType: 'affiliate_account',
+      resourceId: result.account.id,
+      ipAddress: getClientIp(req),
+      details: {},
+    });
+    res.json({ ok: true, account: toPublicAffiliateAccount(result.account) });
+  });
+
+  app.post('/api/affiliate/auth/logout', (req: Request, res: Response) => {
+    setPrivateNoIndexHeaders(res);
+    if (!isCsrfOriginValid(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    clearAffiliateAuthCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/affiliate/auth/forgot-password', checkoutRateLimiter, (req: Request, res: Response) => {
+    setPrivateNoIndexHeaders(res);
+    if (!isCsrfOriginValid(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    // Constant response to prevent email enumeration
+    res.json({
+      ok: true,
+      message: 'If an affiliate account exists for that email, reset instructions will be sent.',
+    });
+  });
+
+  app.get('/api/affiliate/portal/me', async (req: Request, res: Response) => {
+    setPrivateNoIndexHeaders(res);
+    const affSession = getVerifiedAffiliateSession(req);
+    if (!affSession) {
+      res.status(401).json({ ok: false, error: 'Affiliate sign-in required.' });
+      return;
+    }
+    const account = affiliateAuthStore.getById(affSession.affiliateId);
+    if (!account) {
+      clearAffiliateAuthCookie(req, res);
+      res.status(401).json({ ok: false, error: 'Affiliate session expired.' });
+      return;
+    }
+    const allAffiliates = await persistenceStore.getAffiliates();
+    const ledger = allAffiliates.find(
+      (a) =>
+        a.partnerEmail.toLowerCase() === account.email.toLowerCase() ||
+        a.referralCode.toUpperCase() === account.referralCode.toUpperCase()
+    );
+    const totalPaidUsd = Number(ledger?.totalPaidUsd || 0);
+    const commissionsOwedUsd = Number(ledger?.commissionsOwedUsd || 0);
+    const tax1099 = compute1099NecStatus({
+      annualPaidUsd: totalPaidUsd,
+      pendingOwedUsd: commissionsOwedUsd,
+      taxFormType: account.taxFormType,
+      signedTaxForm: account.signedTaxForm,
+    });
+    res.json({
+      ok: true,
+      account: toPublicAffiliateAccount(account),
+      portal: {
+        clicks: ledger?.clicks ?? 0,
+        signups: ledger?.signups ?? 0,
+        activeProConversions: ledger?.activeProConversions ?? 0,
+        lifetimeConversions: ledger?.lifetimeConversions ?? 0,
+        commissionsOwedUsd,
+        totalPaidUsd,
+        payoutHistory: ledger?.payoutHistory ?? [],
+        tax1099,
+        disputes: affiliateAuthStore.listDisputesFor(account.id),
+      },
+    });
+  });
+
+  app.post('/api/affiliate/portal/dispute', (req: Request, res: Response) => {
+    setPrivateNoIndexHeaders(res);
+    const affSession = getVerifiedAffiliateSession(req);
+    if (!affSession) {
+      res.status(401).json({ ok: false, error: 'Affiliate sign-in required.' });
+      return;
+    }
+    const account = affiliateAuthStore.getById(affSession.affiliateId);
+    if (!account) {
+      res.status(401).json({ ok: false, error: 'Affiliate session expired.' });
+      return;
+    }
+    const body = (req.body || {}) as { subject?: string; message?: string };
+    const subject = sanitizeText(String(body.subject || ''), 120).trim();
+    const message = sanitizeText(String(body.message || ''), 1500).trim();
+    if (subject.length < 3 || message.length < 10) {
+      res.status(400).json({ ok: false, error: 'Please include a short subject and at least 10 characters of detail.' });
+      return;
+    }
+    const dispute = affiliateAuthStore.addDispute(account, subject, message);
+    securityEngine.appendAuditLog({
+      actorEmail: account.email,
+      actorRole: 'affiliate',
+      action: 'affiliate.dispute_submitted',
+      resourceType: 'affiliate_dispute',
+      resourceId: dispute.id,
+      ipAddress: getClientIp(req),
+      details: { subject },
+    });
+    res.status(201).json({ ok: true, dispute });
+  });
+
+  app.get('/api/affiliate/portal/qr', async (req: Request, res: Response) => {
+    setPrivateNoIndexHeaders(res);
+    const affSession = getVerifiedAffiliateSession(req);
+    if (!affSession) {
+      res.status(401).json({ ok: false, error: 'Affiliate sign-in required.' });
+      return;
+    }
+    const rawUrl = String(req.query.url || '').trim();
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ ok: false, error: 'A valid http or https URL is required.' });
+      return;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      res.status(400).json({ ok: false, error: 'Only http and https URLs are supported for QR codes.' });
+      return;
+    }
+    const svg = await renderOfflineAffiliateQrSvg(parsed.toString());
+    res.json({ ok: true, svg });
   });
 
   app.get('/api/admin/payout-batches', async (req: Request, res: Response) => {
@@ -2838,6 +3271,894 @@ export function createProb8App(): Express {
         ? `Refund recorded for Order #${cleanOrderId}.`
         : 'Refund approved and ledger reconciled cleanly.',
     });
+  });
+
+  // Auto-seed all 51 US jurisdictions compliance matrix into store/Postgres (§3.2)
+  void persistenceStore
+    .upsertComplianceStateRules(
+      ALL_51_STATE_COMPLIANCE_RULES.map((r) => ({
+        stateCode: r.stateCode,
+        stateName: r.stateName,
+        timezone: r.timezone,
+        callingCurfewStart: r.callingCurfewStart,
+        callingCurfewEnd: r.callingCurfewEnd,
+        sundayCallsProhibited: r.sundayCallsProhibited,
+        maxCallsPer24h: r.maxCallsPer24h,
+        statePrivacyAct: r.statePrivacyAct,
+        biometricPrivacyAct: r.biometricPrivacyAct,
+        privacyOptOutMandated: r.privacyOptOutMandated,
+        wholesalingDisclosureRequired: r.wholesalingDisclosureRequired,
+        bereavementBufferDays: r.bereavementBufferDays,
+        contractRescissionClause: r.contractRescissionClause,
+        probateAdministrationNote: r.probateAdministrationNote,
+      }))
+    )
+    .catch(() => null);
+
+  // ---------------------------------------------------------------------------
+  // §3.1-§3.2 Mandatory Home-State Consent, 51-Jurisdiction Matrix & DSAR API
+  // ---------------------------------------------------------------------------
+  app.get('/api/compliance/rules', async (req: Request, res: Response) => {
+    const stateFilter = sanitizeText(String(req.query.state || ''), 2).toUpperCase();
+    const stored = await persistenceStore.getComplianceStateRules();
+    const rules = stored.length >= 51 ? stored : ALL_51_STATE_COMPLIANCE_RULES;
+    if (stateFilter) {
+      const matched = rules.find((r) => r.stateCode === stateFilter);
+      res.json({ ok: true, versionHash: PLATFORM_LEGAL_VERSION_HASH, rule: matched || null });
+      return;
+    }
+    res.json({ ok: true, versionHash: PLATFORM_LEGAL_VERSION_HASH, count: rules.length, rules });
+  });
+
+  app.get('/api/compliance/legal-acceptances', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    const records = await persistenceStore.getLegalAcceptances(isAdmin ? undefined : session.email);
+    res.json({ ok: true, records });
+  });
+
+  app.get('/api/compliance/dsar', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    const requests = await persistenceStore.getPrivacyOptOutRequests(isAdmin ? undefined : session.email);
+    res.json({ ok: true, requests });
+  });
+
+  app.post('/api/compliance/dsar', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      stateCode?: string;
+      requestType?: 'data_export' | 'right_to_delete' | 'do_not_sell_share' | 'owner_suppression' | 'tcpa_global_stop';
+      targetPhoneOrAddress?: string;
+      notes?: string;
+    };
+    const allowedTypes = [
+      'data_export',
+      'right_to_delete',
+      'do_not_sell_share',
+      'owner_suppression',
+      'tcpa_global_stop',
+    ] as const;
+    if (!body.requestType || !allowedTypes.includes(body.requestType)) {
+      res.status(400).json({ ok: false, error: 'Valid DSAR requestType required.' });
+      return;
+    }
+    const stateCode = sanitizeText(body.stateCode || 'OH', 2).toUpperCase();
+    const validState = isValidUsStateCode(stateCode) ? stateCode : 'OH';
+    const created = await persistenceStore.addPrivacyOptOutRequest({
+      requesterEmail: session.email.toLowerCase(),
+      stateCode: validState,
+      requestType: body.requestType,
+      targetPhoneOrAddress: body.targetPhoneOrAddress ? sanitizeText(body.targetPhoneOrAddress, 200) : undefined,
+      status: body.requestType === 'tcpa_global_stop' || body.requestType === 'do_not_sell_share' ? 'completed' : 'pending',
+      notes: body.notes ? sanitizeText(body.notes, 500) : undefined,
+    });
+    securityEngine.appendAuditLog({
+      actorEmail: session.email,
+      actorRole: session.role,
+      action: `compliance.dsar_${body.requestType}`,
+      resourceType: 'privacy_opt_out_request',
+      resourceId: created.id,
+      ipAddress: getClientIp(req),
+      stateCode: validState,
+      details: { status: created.status },
+    });
+    res.status(201).json({ ok: true, request: created });
+  });
+
+  app.get('/api/compliance/dsar/export', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const format = String(req.query.format || 'json').toLowerCase() === 'csv' ? 'csv' : 'json';
+    const users = await persistenceStore.getUsers();
+    const user = users.find((u) => u.email.toLowerCase() === session.email.toLowerCase());
+    const safeUser = user ? sanitizeUserForClient(user) : { email: session.email };
+    const acceptances = await persistenceStore.getLegalAcceptances(session.email);
+    const dsarRequests = await persistenceStore.getPrivacyOptOutRequests(session.email);
+    const workspace = await persistenceStore.getWorkspace(session.email);
+
+    await persistenceStore.addPrivacyOptOutRequest({
+      requesterEmail: session.email.toLowerCase(),
+      stateCode: user?.homeState || 'OH',
+      requestType: 'data_export',
+      status: 'completed',
+      notes: `Self-serve ${format.toUpperCase()} export`,
+    });
+    securityEngine.appendAuditLog({
+      actorEmail: session.email,
+      actorRole: session.role,
+      action: 'compliance.dsar_data_export_downloaded',
+      resourceType: 'user_account',
+      resourceId: session.userId,
+      ipAddress: getClientIp(req),
+      stateCode: user?.homeState || 'OH',
+      details: { format },
+    });
+
+    if (format === 'csv') {
+      const rows = [
+        ['RecordType', 'Key', 'State', 'Timestamp', 'Summary'],
+        ['profile', session.email, user?.homeState || '', user?.signedUpAt || '', user?.fullName || ''],
+        ...acceptances.map((a) => ['legal_acceptance', a.agreementType, a.stateCode, a.acceptedAt, a.versionHash]),
+        ...dsarRequests.map((d) => ['dsar_request', d.requestType, d.stateCode, d.createdAt, d.status]),
+      ];
+      const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="prob8-dsar-export.csv"');
+      res.send(csv);
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="prob8-dsar-export.json"');
+    res.send(JSON.stringify({ exportedAt: new Date().toISOString(), profile: safeUser, legalAcceptances: acceptances, dsarRequests: dsarRequests, workspace: workspace || null }, null, 2));
+  });
+
+  app.post('/api/compliance/accept-state', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const rawState = sanitizeText(String((req.body as { homeState?: string })?.homeState || ''), 2).toUpperCase();
+    if (!isValidUsStateCode(rawState)) {
+      res.status(400).json({ ok: false, error: 'Valid 2-letter US state/DC code required.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const versionHash = PLATFORM_LEGAL_VERSION_HASH;
+    const users = await persistenceStore.getUsers();
+    const existing = users.find((u) => u.email.toLowerCase() === session.email.toLowerCase());
+    if (existing) {
+      await persistenceStore.upsertUser({
+        ...existing,
+        homeState: rawState,
+        acceptedStateTermsAt: nowIso,
+      });
+    }
+    await persistenceStore.recordLegalAcceptance({
+      userEmail: session.email,
+      agreementType: 'state_privacy_disclosure',
+      stateCode: rawState,
+      versionHash,
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+    });
+    securityEngine.appendAuditLog({
+      actorEmail: session.email,
+      actorRole: session.role,
+      action: 'compliance.home_state_accepted',
+      resourceType: 'user_compliance',
+      resourceId: existing?.id || session.userId,
+      ipAddress: getClientIp(req),
+      stateCode: rawState,
+      details: { versionHash },
+    });
+    res.json({ ok: true, homeState: rawState, acceptedStateTermsAt: nowIso, versionHash });
+  });
+
+  app.post('/api/compliance/outreach-check', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      userHomeState?: string;
+      recipientState?: string;
+      channel?: string;
+      phoneNumber?: string;
+      targetAddress?: string;
+      filingDate?: string;
+      contactsLast24h?: number;
+      onFederalDnc?: boolean;
+      onStateDnc?: boolean;
+      hasPriorExpressWrittenConsent?: boolean;
+      isKnownLitigator?: boolean;
+      includeClosingGuardrails?: boolean;
+      isCashTransaction?: boolean;
+      isEntityOrTrustBuyer?: boolean;
+      isAssignableOrWholesale?: boolean;
+    };
+
+    const users = await persistenceStore.getUsers();
+    const currentUser = users.find((u) => u.email.toLowerCase() === session.email.toLowerCase());
+    const userHomeState = sanitizeText(String(body.userHomeState || currentUser?.homeState || 'OH'), 2).toUpperCase();
+    const recipientState = sanitizeText(String(body.recipientState || userHomeState), 2).toUpperCase();
+
+    if (!isValidUsStateCode(userHomeState) || !isValidUsStateCode(recipientState)) {
+      res.status(400).json({ ok: false, error: 'Valid 2-letter US state/DC codes are required.' });
+      return;
+    }
+
+    const allowedChannels: OutreachChannel[] = ['call', 'sms', 'email', 'direct_mail'];
+    const rawChannel = sanitizeText(String(body.channel || 'call'), 16).toLowerCase() as OutreachChannel;
+    if (!allowedChannels.includes(rawChannel)) {
+      res.status(400).json({ ok: false, error: 'Valid channel (call, sms, email, direct_mail) required.' });
+      return;
+    }
+
+    // Collect global suppression targets without exposing requester emails or DSAR metadata
+    const allOptOuts = await persistenceStore.getPrivacyOptOutRequests();
+    const suppressedTargets = allOptOuts
+      .filter((r) =>
+        r.requestType === 'tcpa_global_stop' ||
+        r.requestType === 'owner_suppression' ||
+        r.requestType === 'do_not_sell_share' ||
+        r.requestType === 'right_to_delete'
+      )
+      .map((r) => r.targetPhoneOrAddress)
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+    const contactsLast24h = Math.max(0, Math.min(1000, Math.floor(Number(body.contactsLast24h || 0))));
+    const phoneNumber = body.phoneNumber ? sanitizeText(String(body.phoneNumber), 32) : undefined;
+    const targetAddress = body.targetAddress ? sanitizeText(String(body.targetAddress), 240) : undefined;
+    const filingDate = body.filingDate ? sanitizeText(String(body.filingDate), 40) : undefined;
+
+    const result = evaluateOutreachCompliance({
+      userHomeState,
+      recipientState,
+      channel: rawChannel,
+      phoneNumber,
+      targetAddress,
+      filingDate,
+      contactsLast24h,
+      onFederalDnc: Boolean(body.onFederalDnc),
+      onStateDnc: Boolean(body.onStateDnc),
+      hasPriorExpressWrittenConsent: Boolean(body.hasPriorExpressWrittenConsent),
+      isKnownLitigator: Boolean(body.isKnownLitigator),
+      suppressedTargets,
+    });
+
+    const closingGuardrails = body.includeClosingGuardrails
+      ? buildStateClosingGuardrails(recipientState, {
+          homeState: userHomeState,
+          isCashTransaction: body.isCashTransaction,
+          isEntityOrTrustBuyer: body.isEntityOrTrustBuyer,
+          isAssignableOrWholesale: body.isAssignableOrWholesale,
+        })
+      : undefined;
+
+    securityEngine.appendAuditLog({
+      actorEmail: session.email,
+      actorRole: session.role,
+      action: result.allowed ? 'compliance.outreach_check_allowed' : 'compliance.outreach_check_blocked',
+      resourceType: 'outreach_guardrail',
+      resourceId: `${userHomeState}-${recipientState}-${rawChannel}`,
+      ipAddress: getClientIp(req),
+      stateCode: recipientState,
+      details: {
+        channel: rawChannel,
+        allowed: result.allowed,
+        blockerCodes: result.blockers.map((b) => b.code),
+      },
+    });
+
+    res.json({ ok: true, result, closingGuardrails });
+  });
+
+  // ---------------------------------------------------------------------------
+  // §5.1 2-Stage Deterministic PDF/Doc Extraction & Admin Manual Triage Queue
+  // ---------------------------------------------------------------------------
+  app.post('/api/documents/extract', async (req: Request, res: Response) => {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    const hasValidCron = Boolean(cronSecret && req.headers.authorization === `Bearer ${cronSecret}`);
+    if (!hasValidCron && !isAdmin) {
+      res.status(403).json({ ok: false, error: 'Founder admin or CRON_SECRET required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      rawText?: string;
+      title?: string;
+      stateCode?: string;
+      countyName?: string;
+      sourceUrl?: string;
+      propertyId?: string;
+      documentType?: DocketDocumentRecord['documentType'];
+      isScannedHint?: boolean;
+      persist?: boolean;
+    };
+    const rawText = typeof body.rawText === 'string' ? body.rawText.slice(0, 100_000) : '';
+    const extraction = extractProbateDocumentDeterministic(rawText, { isScannedHint: Boolean(body.isScannedHint) });
+
+    if (body.persist || extraction.triageStatus === 'needs_triage') {
+      const safeSourceUrl = body.sourceUrl && isSafeExternalWebhookUrl(body.sourceUrl).safe ? body.sourceUrl : undefined;
+      await persistenceStore.appendDocketDocuments([
+        {
+          id: extraction.sha256.slice(0, 16),
+          propertyId: body.propertyId ? sanitizeText(body.propertyId, 64) : undefined,
+          stateCode: sanitizeText(body.stateCode || 'OH', 2).toUpperCase(),
+          countyName: sanitizeText(body.countyName || 'Unknown County', 80),
+          caseNumber: extraction.fields.caseNumber || 'UNASSIGNED',
+          title: sanitizeText(body.title || 'Court Docket PDF', 160),
+          documentType: body.documentType || 'probate_filing',
+          filedDate: extraction.fields.filingDate,
+          sourceUrl: safeSourceUrl,
+          extractionMethod:
+            extraction.stageUsed === 'deterministic_pdf' ? 'deterministic_pdf' : 'tesseract_ocr',
+          ocrConfidence: extraction.confidence,
+          extractedTextSnippet: rawText.slice(0, 1200),
+          sha256: extraction.sha256,
+          triageStatus: extraction.triageStatus,
+        },
+      ]);
+    }
+    res.json({ ok: true, extraction });
+  });
+
+  app.get('/api/admin/triage', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const rawStatus = String(req.query.status || '').trim();
+    const filter =
+      rawStatus === 'needs_triage' || rawStatus === 'auto_parsed' || rawStatus === 'triaged'
+        ? rawStatus
+        : undefined;
+    const items = await persistenceStore.getDocketDocumentsForTriage(filter);
+    res.json({ ok: true, count: items.length, items });
+  });
+
+  app.post('/api/admin/triage/:sha256/resolve', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const sha256 = sanitizeText(String(req.params.sha256 || ''), 128);
+    if (!/^[a-f0-9]{16,128}$/i.test(sha256)) {
+      res.status(400).json({ ok: false, error: 'Valid document sha256 required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      propertyId?: string;
+      caseNumber?: string;
+      title?: string;
+      extractedTextSnippet?: string;
+    };
+    const ok = await persistenceStore.resolveDocketDocumentTriage(sha256, {
+      propertyId: body.propertyId ? sanitizeText(body.propertyId, 64) : undefined,
+      caseNumber: body.caseNumber ? sanitizeText(body.caseNumber, 64) : undefined,
+      title: body.title ? sanitizeText(body.title, 160) : undefined,
+      extractedTextSnippet: body.extractedTextSnippet ? body.extractedTextSnippet.slice(0, 2000) : undefined,
+    });
+    if (!ok) {
+      res.status(404).json({ ok: false, error: 'Document not found in triage queue.' });
+      return;
+    }
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.document_triage_resolved',
+      resourceType: 'docket_document',
+      resourceId: sha256.slice(0, 16),
+      ipAddress: getClientIp(req),
+      details: { caseNumber: body.caseNumber || '', propertyId: body.propertyId || '' },
+    });
+    res.json({ ok: true, sha256, triageStatus: 'triaged' });
+  });
+
+  // ---------------------------------------------------------------------------
+  // §5.2 5-Vault Programmatic Second Brain (Search, Property Tree, OSINT Cache, Lint)
+  // ---------------------------------------------------------------------------
+  const vaultSkipTraceCache = new Map<
+    string,
+    { contacts: Array<{ name: string; role?: string; phone?: string; email?: string; source?: string }>; cachedAt: string }
+  >();
+
+  app.get('/api/vaults/search', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const q = sanitizeSearchQuery(String(req.query.q || ''));
+    const scopeRaw = String(req.query.scope || '').trim() as VaultScope | '';
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    if ((scopeRaw === 'admin' || scopeRaw === 'affiliates') && !isAdmin) {
+      res.status(403).json({ ok: false, error: 'Restricted vault scope.' });
+      return;
+    }
+    const allNodes = persistenceStore.getBrainVaultNodes(scopeRaw || undefined).filter((n) => {
+      if (isAdmin) return true;
+      if (n.vaultScope === 'admin' || n.vaultScope === 'affiliates') return false;
+      if (n.vaultScope === 'users' && n.ownerUserId && n.ownerUserId.toLowerCase() !== session.email.toLowerCase()) return false;
+      return true;
+    });
+    const hits = searchVaultNodesBm25(allNodes, q, 25);
+    res.json({
+      ok: true,
+      query: q,
+      totalMatches: hits.length,
+      results: hits.map((h) => ({
+        vaultPath: h.node.vaultPath,
+        vaultScope: h.node.vaultScope,
+        title: h.node.title,
+        summary: h.node.summary,
+        score: h.score,
+        tags: h.node.tags,
+      })),
+    });
+  });
+
+  app.get('/api/vaults/property/:propertyId', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const propertyId = sanitizeText(String(req.params.propertyId || ''), 80);
+    const props = await persistenceStore.getAllProperties();
+    const property = props.find((p) => p.id === propertyId || p.probateCaseNumber === propertyId);
+    if (!property) {
+      res.status(404).json({ ok: false, error: 'Property not found.' });
+      return;
+    }
+    const cached = vaultSkipTraceCache.get(property.id);
+    const tree = buildCanonicalPropertyVaultTree(property, cached);
+    await persistenceStore.upsertBrainVaultNode(tree.rootNode);
+    for (const child of tree.childBranches) {
+      await persistenceStore.upsertBrainVaultNode(child);
+    }
+    res.json({
+      ok: true,
+      rootPath: tree.rootPath,
+      childCount: tree.childBranches.length,
+      cachedSkipTrace: cached || null,
+      osintTemplates: tree.osintTemplates,
+      branches: tree.childBranches.map((b) => ({ vaultPath: b.vaultPath, title: b.title, summary: b.summary })),
+    });
+  });
+
+  app.post('/api/vaults/property/:propertyId/skip-trace-cache', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const propertyId = sanitizeText(String(req.params.propertyId || ''), 80);
+    const props = await persistenceStore.getAllProperties();
+    const property = props.find((p) => p.id === propertyId);
+    if (!property) {
+      res.status(404).json({ ok: false, error: 'Property not found.' });
+      return;
+    }
+    const rawContacts = Array.isArray((req.body as { contacts?: unknown[] })?.contacts)
+      ? ((req.body as { contacts: Array<Record<string, unknown>> }).contacts).slice(0, 25)
+      : [];
+    const contacts = rawContacts
+      .map((c) => ({
+        name: sanitizeText(String(c.name || ''), 100),
+        role: c.role ? sanitizeText(String(c.role), 60) : undefined,
+        phone: c.phone ? sanitizeText(String(c.phone), 32) : undefined,
+        email: c.email ? sanitizeEmail(String(c.email)) || undefined : undefined,
+        source: c.source ? sanitizeText(String(c.source), 60) : 'OSINT / Public Record',
+      }))
+      .filter((c) => c.name.length > 0);
+    const cached = { contacts, cachedAt: new Date().toISOString() };
+    vaultSkipTraceCache.set(property.id, cached);
+    const tree = buildCanonicalPropertyVaultTree(property, cached);
+    await persistenceStore.upsertBrainVaultNode(tree.rootNode);
+    for (const child of tree.childBranches) {
+      await persistenceStore.upsertBrainVaultNode(child);
+    }
+    res.json({ ok: true, propertyId: property.id, cachedCount: contacts.length, cachedAt: cached.cachedAt });
+  });
+
+  app.get('/api/admin/vaults/lint', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const nodes = persistenceStore.getBrainVaultNodes();
+    const report = runVaultLint(nodes);
+    res.json({ ok: true, report });
+  });
+
+  // ---------------------------------------------------------------------------
+  // §5.3 Cursor-Resilient Notifications & Web Push (NO SMS/text alerts)
+  // ---------------------------------------------------------------------------
+  const pushSubscriptionsByEmail = new Map<string, Array<{ endpoint: string; keys?: Record<string, string> }>>();
+
+  app.get('/api/notifications', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const sinceRaw = typeof req.query.since === 'string' ? req.query.since.trim() : '';
+    const all = await persistenceStore.getUserNotifications(session.email, 100);
+    const filtered = sinceRaw
+      ? all.filter((n) => n.createdAt > sinceRaw)
+      : all;
+    const unreadCount = all.filter((n) => !n.isRead).length;
+    res.json({
+      ok: true,
+      cursor: all[0]?.createdAt || new Date().toISOString(),
+      unreadCount,
+      notifications: filtered,
+      smsAlertsEnabled: false,
+    });
+  });
+
+  app.post('/api/notifications/read', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body || {}) as { notificationId?: string };
+    const updated = await persistenceStore.markNotificationRead(
+      session.email,
+      body.notificationId ? sanitizeText(body.notificationId, 80) : undefined
+    );
+    res.json({ ok: true, updated });
+  });
+
+  app.post('/api/push/subscribe', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body || {}) as { endpoint?: string; keys?: Record<string, string> };
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    if (!endpoint || !isSafeExternalWebhookUrl(endpoint).safe) {
+      res.status(400).json({ ok: false, error: 'Valid HTTPS Web Push endpoint required.' });
+      return;
+    }
+    const key = session.email.toLowerCase();
+    const list = pushSubscriptionsByEmail.get(key) || [];
+    if (!list.some((s) => s.endpoint === endpoint)) {
+      list.push({ endpoint, keys: body.keys });
+      pushSubscriptionsByEmail.set(key, list.slice(-10));
+    }
+    res.json({ ok: true, subscribedEndpoints: pushSubscriptionsByEmail.get(key)?.length || 1 });
+  });
+
+  app.post('/api/notifications/dispatch', async (req: Request, res: Response) => {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    const hasValidCron = Boolean(cronSecret && req.headers.authorization === `Bearer ${cronSecret}`);
+    if (!hasValidCron && !isAdmin) {
+      res.status(403).json({ ok: false, error: 'Founder admin or CRON_SECRET required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      userEmail?: string;
+      title?: string;
+      message?: string;
+      category?: UserNotificationRecord['category'];
+      propertyId?: string;
+      highlightField?: string;
+    };
+    const userEmail = sanitizeEmail(body.userEmail);
+    if (!userEmail || !body.title || !body.message) {
+      res.status(400).json({ ok: false, error: 'userEmail, title, and message required.' });
+      return;
+    }
+    const created = await persistenceStore.addUserNotification({
+      userId: userEmail,
+      userEmail,
+      propertyId: body.propertyId ? sanitizeText(body.propertyId, 80) : undefined,
+      category: body.category || 'property_diff',
+      title: sanitizeText(body.title, 120),
+      message: sanitizeText(body.message, 500),
+      highlightField: body.highlightField ? sanitizeText(body.highlightField, 80) : undefined,
+    });
+    broadcastSseEvent('notification', { userEmail, notification: created });
+    res.json({
+      ok: true,
+      notification: created,
+      channelsUsed: ['in_app_cursor', 'sse', 'web_push_ready', 'email_ready'],
+      smsSent: false,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // §6.4 Read-Only Single-Deal Share Links & Feature Upvotes
+  // ---------------------------------------------------------------------------
+  const sharedDealTokens = new Map<
+    string,
+    {
+      propertyId: string;
+      ownerEmail: string;
+      referralCode?: string;
+      createdAt: string;
+      expiresAt: string;
+    }
+  >();
+  const featureUpvotes = new Map<string, Set<string>>();
+
+  app.post('/api/deals/share', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body || {}) as { propertyId?: string; referralCode?: string };
+    const propertyId = sanitizeText(String(body.propertyId || ''), 80);
+    if (!propertyId) {
+      res.status(400).json({ ok: false, error: 'propertyId is required.' });
+      return;
+    }
+    const props = await persistenceStore.getAllProperties();
+    const exists = props.some((p) => p.id === propertyId);
+    if (!exists) {
+      res.status(404).json({ ok: false, error: 'Property not found.' });
+      return;
+    }
+    const token = crypto.randomBytes(24).toString('base64url');
+    const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    sharedDealTokens.set(token, {
+      propertyId,
+      ownerEmail: session.email,
+      referralCode: body.referralCode ? sanitizeText(body.referralCode, 40) : undefined,
+      createdAt: new Date().toISOString(),
+      expiresAt,
+    });
+    res.json({
+      ok: true,
+      token,
+      shareUrl: `/shared/deal/${token}`,
+      expiresAt,
+    });
+  });
+
+  app.get('/api/shared/deal/:token', async (req: Request, res: Response) => {
+    const token = sanitizeText(String(req.params.token || ''), 96);
+    const entry = sharedDealTokens.get(token);
+    if (!entry || Date.parse(entry.expiresAt) < Date.now()) {
+      res.status(404).json({ ok: false, error: 'Shared deal link not found or expired.' });
+      return;
+    }
+    const props = await persistenceStore.getAllProperties();
+    const p = props.find((item) => item.id === entry.propertyId);
+    if (!p) {
+      res.status(404).json({ ok: false, error: 'Shared property is no longer available.' });
+      return;
+    }
+    const askPrice = Math.max(0, Number(p.probatePrice || 0));
+    const avm = Math.max(askPrice, Number(p.avmValue || 0));
+    const legalEst = Math.round(Math.min(18_000, Math.max(3_500, avm * 0.02)));
+    const closingEst = Math.round(Math.max(2_500, askPrice * 0.03));
+    const totalAcq = askPrice + legalEst + closingEst;
+    res.json({
+      ok: true,
+      deal: {
+        address: p.address,
+        city: p.city,
+        state: p.state,
+        county: p.county,
+        zip: p.zip,
+        apn: p.apn,
+        probateCaseNumber: p.probateCaseNumber,
+        filingDate: p.filingDate,
+        propertyType: p.propertyType,
+        beds: p.beds,
+        baths: p.baths,
+        sqft: p.sqft,
+        avmValue: p.avmValue,
+        probatePrice: p.probatePrice,
+        equityPct: p.equityPct,
+        status: p.status,
+        estTotalAcquisition: totalAcq,
+        estNetSpread: Math.round(avm - totalAcq),
+        referralCode: entry.referralCode,
+      },
+    });
+  });
+
+  app.post('/api/features/upvote', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const feature = sanitizeText(String((req.body as { feature?: string })?.feature || ''), 80);
+    if (!feature) {
+      res.status(400).json({ ok: false, error: 'feature name required.' });
+      return;
+    }
+    const voters = featureUpvotes.get(feature) || new Set<string>();
+    voters.add(session.email.toLowerCase());
+    featureUpvotes.set(feature, voters);
+    res.json({ ok: true, feature, votes: voters.size });
+  });
+
+  // ---------------------------------------------------------------------------
+  // §2.5 Authenticated BFF Thin-Client Engine Router (/api/engine/*)
+  // ---------------------------------------------------------------------------
+  app.use(
+    '/api/engine',
+    createEngineRouter({
+      requireSession: async (req: Request, res: Response) => {
+        const session = await getVerifiedSession(req);
+        if (!session) {
+          res.status(401).json({ ok: false, error: 'Authentication required to access engine API.' });
+          return null;
+        }
+        return session;
+      },
+    })
+  );
+
+  // ---------------------------------------------------------------------------
+  // §2.5 Decoupled Dual-Surface HTML & Role-Isolated Asset Gates
+  // ---------------------------------------------------------------------------
+  const setPrivateNoIndexHeaders = (res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  };
+
+  const wantsJsonResponse = (req: Request) =>
+    String(req.headers.accept || '').includes('application/json') ||
+    req.headers['x-requested-with'] === 'XMLHttpRequest';
+
+  const sendProtectedSpaOrNext = (req: Request, res: Response, next: NextFunction) => {
+    setPrivateNoIndexHeaders(res);
+    if (process.env.NODE_ENV !== 'production') {
+      next();
+      return;
+    }
+    const distIndex = path.resolve(__dirname, 'dist', 'index.html');
+    if (fs.existsSync(distIndex)) {
+      res.sendFile(distIndex);
+      return;
+    }
+    res.status(503).send('Application bundle unavailable.');
+  };
+
+  // Block unauthorized direct downloads of isolated admin-console, affiliate-portal, and ALL app JS chunks
+  app.get('/assets/admin-console-*', async (req: Request, res: Response, next: NextFunction) => {
+    setPrivateNoIndexHeaders(res);
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    if (!isAdmin) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    next();
+  });
+
+  app.get('/assets/affiliate-portal-*', async (req: Request, res: Response, next: NextFunction) => {
+    setPrivateNoIndexHeaders(res);
+    const affSession = getVerifiedAffiliateSession(req);
+    const investorSession = affSession ? null : await getVerifiedSession(req);
+    if (!affSession && !investorSession) {
+      res.status(401).json({ ok: false, error: 'Authentication required to access affiliate portal bundle.' });
+      return;
+    }
+    next();
+  });
+
+  app.get('/assets/*.js', async (req: Request, res: Response, next: NextFunction) => {
+    setPrivateNoIndexHeaders(res);
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required to access application bundle.' });
+      return;
+    }
+    next();
+  });
+
+  app.get('/index.html', async (req: Request, res: Response, next: NextFunction) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      if (wantsJsonResponse(req)) {
+        res.status(401).json({ ok: false, error: 'Authentication required.' });
+        return;
+      }
+      res.redirect(302, '/login?next=%2Fapp');
+      return;
+    }
+    sendProtectedSpaOrNext(req, res, next);
+  });
+
+  // Public Marketing Surface (zero private app bundle, zero underwriting math)
+  app.get('/', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('home'));
+  });
+  app.get(['/pricing', '/pricing/*'], (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('pricing'));
+  });
+  app.get(['/docs', '/docs/*'], (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('docs'));
+  });
+  app.get(['/legal', '/legal/*'], (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('legal'));
+  });
+  app.get('/login', (req: Request, res: Response) => {
+    setPrivateNoIndexHeaders(res);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(
+      renderPublicSitePage('login', {
+        next: typeof req.query.next === 'string' ? req.query.next : '/app',
+        mode: typeof req.query.mode === 'string' ? req.query.mode : 'signin',
+      })
+    );
+  });
+
+  // Protected Investor App Surface (/app, /app/*)
+  app.get(['/app', '/app/*'], async (req: Request, res: Response, next: NextFunction) => {
+    setPrivateNoIndexHeaders(res);
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      if (wantsJsonResponse(req)) {
+        res.status(401).json({ ok: false, error: 'Authentication required.' });
+        return;
+      }
+      res.redirect(302, `/login?next=${encodeURIComponent(req.originalUrl || '/app')}`);
+      return;
+    }
+    sendProtectedSpaOrNext(req, res, next);
+  });
+
+  // Standalone Isolated Affiliate Partner Portal Surface (/affiliate, /partners)
+  // Never redirects to Investor /login and never depends on investor prob8_session.
+  app.get(['/affiliate', '/affiliate/*', '/partners', '/partners/*'], (req: Request, res: Response, next: NextFunction) => {
+    setPrivateNoIndexHeaders(res);
+    sendProtectedSpaOrNext(req, res, next);
+  });
+
+  // Protected Executive Admin Console Surface (/internal-admin, /internal-admin/*)
+  app.get(['/internal-admin', '/internal-admin/*'], async (req: Request, res: Response, next: NextFunction) => {
+    setPrivateNoIndexHeaders(res);
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      if (wantsJsonResponse(req)) {
+        res.status(401).json({ ok: false, error: 'Authentication required.' });
+        return;
+      }
+      res.redirect(302, `/login?next=${encodeURIComponent(req.originalUrl || '/internal-admin')}`);
+      return;
+    }
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    if (!isAdmin) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    sendProtectedSpaOrNext(req, res, next);
   });
 
   app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {

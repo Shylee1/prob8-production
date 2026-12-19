@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit",
     "test": "tsx --test src/utils/*.test.ts",
     "hydrate:us": "tsx src/server/hydrateUsCli.ts",
+    "sync:courthouse": "tsx src/server/courthouseSyncCli.ts",
     "sync:android": "npx cap sync android",
     "build:android": "npm run build && npx cap sync android"
   },

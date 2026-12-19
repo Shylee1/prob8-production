@@ -11,6 +11,7 @@ import {
   DollarSign,
   Download,
   FileCheck2,
+  FileText,
   Gift,
   Inbox,
   KeyRound,
@@ -66,6 +67,7 @@ import {
   filterAndSortSupportTickets,
   findRefundableTransactionForTicket,
 } from '../utils/supportAndRefunds';
+import { AdminDocumentTriagePanel } from './AdminDocumentTriagePanel';
 
 interface EnvVarStatus {
   name: string;
@@ -75,7 +77,7 @@ interface EnvVarStatus {
   purpose: string;
 }
 
-type AdminTab = 'overview' | 'financials' | 'users' | 'affiliates' | 'promos_integrations' | 'inbox';
+type AdminTab = 'overview' | 'financials' | 'users' | 'affiliates' | 'promos_integrations' | 'inbox' | 'triage';
 
 interface AdminDashboardViewProps {
   adminEmail: string;
@@ -445,6 +447,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       label: openTicketsCount > 0 ? `6. Inbox & Refunds (${openTicketsCount})` : '6. Inbox & Refunds',
       icon: <Inbox className="h-4 w-4" />,
     },
+    { id: 'triage', label: '7. Doc Triage & Vaults', icon: <FileText className="h-4 w-4" /> },
   ];
 
   const chartBars = [
@@ -466,7 +469,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             Prob8 Executive Admin Command Center
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Locked to Founder <span className="font-mono font-semibold text-[#0B6B56] dark:text-[#8DF4D6]">busapower07@gmail.com</span> · Processor:{' '}
+            Restricted to Verified Founder Admin · Processor:{' '}
             <span className="font-semibold text-[#0B6B56] dark:text-[#8DF4D6]">
               {PAYMENT_PROCESSORS.find((p) => p.id === paymentSettings.activeProcessor)?.name}
             </span>
@@ -990,7 +993,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredUsers.map((u) => {
-                  const isFounder = u.email.toLowerCase() === 'busapower07@gmail.com';
+                  const isFounder = Boolean(u.isAdmin);
                   const suspended = u.status === 'suspended';
                   const isLifetime = u.subscriptionTier === 'vip_lifetime';
                   return (
@@ -2060,6 +2063,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </section>
         </div>
       )}
+
+      {activeTab === 'triage' && <AdminDocumentTriagePanel onNotify={notify} />}
     </div>
   );
 };

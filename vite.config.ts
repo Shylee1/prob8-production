@@ -6,6 +6,69 @@ import path from 'node:path';
 import {defineConfig, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+/**
+ * Lightweight zero-dependency string-table obfuscation on private/admin JS chunks (§2.5).
+ * Strips legal comments and encodes long literal strings in emitted admin-console / private-app
+ * chunks so raw internal route strings and UI labels are not plaintext-grepable.
+ */
+function prob8PrivateChunkHardeningPlugin(): Plugin {
+  return {
+    name: 'prob8-private-chunk-hardening',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      for (const item of Object.values(bundle)) {
+        if (item.type !== 'chunk') continue;
+        if (item.fileName.includes('vendor-') || item.fileName.includes('rolldown-runtime')) continue;
+        const header = '/* Prob8 Protected Bundle */\n';
+        // Strip inline multi-line comments that may remain in generated chunk
+        const cleaned = item.code.replace(/\/\*[\s\S]*?\*\//g, '');
+        const table: string[] = [];
+        const indexMap = new Map<string, number>();
+        // Encode safe double-quoted literal strings >= 18 chars while preserving ESM specifiers & object keys
+        const transformed = cleaned.replace(
+          /"([A-Za-z0-9 _:/.,?=&-]{18,})"/g,
+          (full, inner: string, offset: number, source: string) => {
+            if (
+              inner.startsWith('http') ||
+              inner.startsWith('/') ||
+              inner.startsWith('./') ||
+              inner.startsWith('../') ||
+              inner.startsWith('data:') ||
+              inner.endsWith('.js') ||
+              inner.endsWith('.mjs') ||
+              inner.endsWith('.css')
+            ) {
+              return full;
+            }
+            const before = source.slice(Math.max(0, offset - 16), offset);
+            const after = source.slice(offset + full.length, offset + full.length + 4);
+            if (/\b(?:from|import)\s*\(?$/.test(before) || /^\s*:/.test(after)) {
+              return full;
+            }
+            // Only replace inside value contexts (after :, =, (, ,, [, ?, return )
+            if (!/[:=(,\[?]\s*$/.test(before) && !/\breturn\s+$/.test(before)) {
+              return full;
+            }
+            let idx = indexMap.get(inner);
+            if (idx === undefined) {
+              idx = table.length;
+              table.push(Buffer.from(inner, 'utf8').toString('base64'));
+              indexMap.set(inner, idx);
+            }
+            return `__p8s(${idx})`;
+          }
+        );
+        if (table.length > 0) {
+          const preamble = `${header}const __p8t=${JSON.stringify(table)};const __p8s=i=>atob(__p8t[i]);\n`;
+          item.code = preamble + transformed;
+        } else {
+          item.code = header + cleaned;
+        }
+      }
+    },
+  };
+}
+
 function prob8Sha256SriPlugin(): Plugin {
   return {
     name: 'prob8-sha256-sri-manifest',
@@ -17,6 +80,7 @@ function prob8Sha256SriPlugin(): Plugin {
       const hashes: Record<string, string> = {};
       for (const file of fs.readdirSync(assetsDir)) {
         if (!file.endsWith('.js') && !file.endsWith('.css')) continue;
+        if (file.includes('admin-console') || file.includes('affiliate-portal')) continue;
         const buf = fs.readFileSync(path.join(assetsDir, file));
         const sha256 = crypto.createHash('sha256').update(buf).digest('base64');
         hashes[`/assets/${file}`] = `sha256-${sha256}`;
@@ -46,7 +110,7 @@ export default defineConfig(() => {
           theme_color: '#08101C',
           background_color: '#050911',
           display: 'standalone',
-          start_url: '/',
+          start_url: '/app',
           scope: '/',
           icons: [
             {
@@ -71,12 +135,14 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/admin-console*.js', '**/affiliate-portal*.js'],
           navigateFallbackDenylist: [
             /^\/api\//,
-            /^\/app\//,
-            /^\/internal-admin\//,
-            /^\/affiliate\//,
+            /^\/app(\/|$)/,
+            /^\/internal-admin(\/|$)/,
+            /^\/affiliate(\/|$)/,
             /^\/shared\//,
+            /^\/login(\/|$)/,
           ],
           runtimeCaching: [],
         },
@@ -85,8 +151,13 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      prob8PrivateChunkHardeningPlugin(),
       prob8Sha256SriPlugin(),
     ],
+    esbuild: {
+      drop: ['console', 'debugger'] as ('console' | 'debugger')[],
+      legalComments: 'none' as const,
+    },
     build: {
       sourcemap: false,
       minify: 'esbuild' as const,
@@ -95,6 +166,8 @@ export default defineConfig(() => {
         output: {
           codeSplitting: {
             groups: [
+              { name: 'admin-console', test: /src[\\/]components[\\/]AdminDashboardView/ },
+              { name: 'affiliate-portal', test: /src[\\/]components[\\/]AffiliatePortalView/ },
               { name: 'vendor-react', test: /node_modules[\\/](react|react-dom)[\\/]/ },
               { name: 'vendor-motion', test: /node_modules[\\/](motion|lenis)[\\/]/ },
               { name: 'vendor-map', test: /node_modules[\\/]leaflet[\\/]/ },

@@ -26,7 +26,7 @@ import type {
 } from '../types';
 import { sanitizeEmail, sanitizeText } from '../utils/sanitizer';
 
-export const FOUNDER_ADMIN_EMAIL = 'busapower07@gmail.com';
+export const FOUNDER_ADMIN_EMAIL = '';
 
 // Client in-memory state hydrated strictly from authenticated server endpoints (zero credentials in client storage)
 let clientSessionToken: string | null = null;
@@ -227,7 +227,12 @@ export async function hydratePlatformBootstrap(userEmail?: string): Promise<Plat
 }
 
 export function isFounderAdminEmail(email?: string | null): boolean {
-  return Boolean(email && email.trim().toLowerCase() === FOUNDER_ADMIN_EMAIL);
+  if (!email) return false;
+  const target = email.trim().toLowerCase();
+  const matched = memoryUsersCache?.find((u) => u.email.toLowerCase() === target);
+  if (matched) return Boolean(matched.isAdmin);
+  const cachedWs = memoryWorkspaceCache.get(target);
+  return Boolean(cachedWs?.profile?.isAdmin);
 }
 
 export function getSeededUsers(): RegisteredUserRecord[] {
@@ -267,7 +272,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
 };
 
 export function createProfileForUser(user: RegisteredUserRecord, referredBy?: string): UserProfile {
-  const founderAdmin = isFounderAdminEmail(user.email);
+  const founderAdmin = Boolean(user.isAdmin);
   const safeEmail = sanitizeEmail(user.email);
   const safeName = sanitizeText(user.fullName || safeEmail.split('@')[0], 120);
   return {
@@ -276,6 +281,7 @@ export function createProfileForUser(user: RegisteredUserRecord, referredBy?: st
     fullName: safeName,
     partnerHandle: user.partnerHandle || buildPartnerHandle(safeName, safeEmail, user.id),
     homeState: user.homeState,
+    acceptedStateTermsAt: user.acceptedStateTermsAt,
     subscriptionTier: founderAdmin ? 'vip_lifetime' : user.subscriptionTier,
     isAdmin: founderAdmin,
     forcePasswordChange: user.forcePasswordChange,
@@ -321,7 +327,7 @@ export function loadUserWorkspace(user: RegisteredUserRecord, referredBy?: strin
   const cached = memoryWorkspaceCache.get(user.email.toLowerCase());
   if (!cached) return createCleanEmptyWorkspace(defaultProfile);
   const rawProfile = (cached.profile ?? {}) as Partial<UserProfile>;
-  const founderAdmin = isFounderAdminEmail(user.email);
+  const founderAdmin = Boolean(user.isAdmin);
   return {
     profile: {
       ...defaultProfile,
@@ -332,6 +338,8 @@ export function loadUserWorkspace(user: RegisteredUserRecord, referredBy?: strin
         ? { ...DEFAULT_NOTIFICATION_PREFERENCES, ...rawProfile.notificationPreferences }
         : { ...DEFAULT_NOTIFICATION_PREFERENCES },
       subscriptionTier: founderAdmin ? 'vip_lifetime' : user.subscriptionTier,
+      homeState: rawProfile.homeState || user.homeState,
+      acceptedStateTermsAt: rawProfile.acceptedStateTermsAt || user.acceptedStateTermsAt,
       isAdmin: founderAdmin,
       forcePasswordChange: user.forcePasswordChange,
     },
@@ -364,33 +372,7 @@ export function savePromoCodes(codes: PromoCode[]): void {
 
 export function loadAffiliates(): AffiliateReferral[] {
   if (memoryAffiliatesCache.length > 0) return memoryAffiliatesCache;
-  return [
-    {
-      id: 'aff-founder',
-      partnerName: 'Prob8 Founder Partner',
-      partnerEmail: FOUNDER_ADMIN_EMAIL,
-      stateOfResidence: 'OH',
-      payoutMethod: 'ACH Bank Transfer',
-      payoutDestination: 'Founder Primary Account',
-      taxFormType: 'W-9',
-      signedFullName: 'Prob8 Founder Admin',
-      signedStateAgreement: true,
-      signedFtcDisclosure: true,
-      signedTaxForm: true,
-      signedAt: '2026-10-01T09:00:00.000Z',
-      referralCode: 'FOUNDER8',
-      clicks: 0,
-      signups: 0,
-      activeProConversions: 0,
-      lifetimeConversions: 0,
-      commissionRatePct: 30,
-      lifetimeFlatCommissionUsd: 150,
-      commissionsOwedUsd: 0,
-      monthlyPayoutUsd: 0,
-      totalPaidUsd: 0,
-      payoutHistory: [],
-    },
-  ];
+  return [];
 }
 
 export function saveAffiliates(items: AffiliateReferral[]): void {
