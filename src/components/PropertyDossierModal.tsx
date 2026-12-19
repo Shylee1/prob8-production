@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   PIPELINE_STAGES,
+  type CountyResource,
   type DocumentRecord,
   type EmailConfig,
   type EngagementChannel,
@@ -39,12 +40,17 @@ import {
   type SubscriptionTier,
 } from '../types';
 import { apiFetch } from '../services/dataService';
-import { resolveSmartPropertyMedia } from '../utils/mediaGallery';
 import {
-  calculateUnderwriting,
-  type InvestmentStrategy,
-  type RehabLineItems,
-  type TrailerParkInputs,
+  computeUnderwritingRemote,
+  fetchCountyResourcesRemote,
+  fetchLoiTemplateRemote,
+} from '../services/engineClient';
+import { resolveSmartPropertyMedia } from '../utils/mediaGallery';
+import type {
+  InvestmentStrategy,
+  RehabLineItems,
+  TrailerParkInputs,
+  UnderwritingResult,
 } from '../utils/underwriting';
 import { getProbateUrgencyBadge } from '../utils/probateTiming';
 import {
@@ -54,7 +60,6 @@ import {
   formatSyncStatusLabel,
   stratifyCompsByCondition,
 } from '../utils/propertyInsights';
-import { buildLocalizedLoiTemplate, getCountyResourcesForProperty } from '../utils/countyResources';
 import { formatCurrency, formatDateShort } from '../utils/formatters';
 import { sanitizeEmail, sanitizeText } from '../utils/sanitizer';
 import { OpenMap } from './OpenMap';
@@ -415,16 +420,45 @@ export const PropertyDossierModal: React.FC<PropertyDossierModalProps> = ({
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [docType, setDocType] = useState<'loi' | 'purchase_contract'>('loi');
   const [offerPrice, setOfferPrice] = useState<number>(Math.round(property.avmValue * 0.62));
-  const [generatedDoc, setGeneratedDoc] = useState<string>(() =>
-    buildLocalizedLoiTemplate(property, Math.round(property.avmValue * 0.62))
-  );
+  const [generatedDoc, setGeneratedDoc] = useState<string>('');
   const [isGeneratingDoc, setIsGeneratingDoc] = useState(false);
   const [docSavedNotice, setDocSavedNotice] = useState<string | null>(null);
   const [selectedPersonToLink, setSelectedPersonToLink] = useState('');
 
-  const underwriting = useMemo(
-    () =>
-      calculateUnderwriting({
+  const [underwriting, setUnderwriting] = useState<UnderwritingResult>(() => ({
+    strategy,
+    assetClass,
+    totalRehab: 0,
+    mao70Rule: 0,
+    wholesaleMao: 0,
+    wholesaleAssignmentProfit: 0,
+    effectivePurchasePrice: Number(purchaseOverride) > 0 ? Number(purchaseOverride) : 0,
+    spreadToArv: 0,
+    estimatedOfferPctOfArv: 0,
+    holdingAndSellingCosts: 0,
+    flipNetProfit: 0,
+    flipRoiPct: 0,
+    brrrrRefiProceeds: 0,
+    brrrrCashLeftInDeal: 0,
+    brrrrPostRefiMonthlyPayment: 0,
+    brrrrPostRefiMonthlyCashFlow: 0,
+    grossMonthlyIncome: 0,
+    monthlyMortgagePI: 0,
+    monthlyOperatingExpenses: 0,
+    totalMonthlyDebtAndExpenses: 0,
+    monthlyCashFlow: 0,
+    annualNOI: 0,
+    dscr: 0,
+    capRatePct: 0,
+    cashOnCashRoiPct: 0,
+    totalCashInvested: 0,
+    fiveYearEquityAndCashflow: 0,
+  }));
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void computeUnderwritingRemote({
         strategy,
         assetClass,
         purchasePriceOverride: Number(purchaseOverride) > 0 ? Number(purchaseOverride) : undefined,
@@ -446,29 +480,65 @@ export const PropertyDossierModal: React.FC<PropertyDossierModalProps> = ({
         managementPct: 8,
         capexMaintenancePct: 5,
         trailerPark: assetClass === 'Mobile Home / Trailer Park' ? trailerPark : undefined,
-      }),
-    [
-      strategy,
-      assetClass,
-      purchaseOverride,
-      arv,
-      rehabItems,
-      wholesaleBuffer,
-      assignmentFee,
-      holdingMonths,
-      refiLtvPct,
-      monthlyRent,
-      trailerPark,
-      property.assessorData.annualTaxes,
-    ]
-  );
+      })
+        .then((res) => {
+          if (!cancelled && res) setUnderwriting(res);
+        })
+        .catch(() => null);
+    }, 100);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    strategy,
+    assetClass,
+    purchaseOverride,
+    arv,
+    rehabItems,
+    wholesaleBuffer,
+    assignmentFee,
+    holdingMonths,
+    refiLtvPct,
+    monthlyRent,
+    trailerPark,
+    property.assessorData.annualTaxes,
+  ]);
 
   const urgency = useMemo(
     () => getProbateUrgencyBadge(property.filingDate, property.status),
     [property.filingDate, property.status]
   );
 
-  const countyResources = useMemo(() => getCountyResourcesForProperty(property), [property]);
+  const [countyResources, setCountyResources] = useState<CountyResource | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchCountyResourcesRemote<CountyResource>(property)
+      .then((res) => {
+        if (!cancelled && res) setCountyResources(res);
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [property]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchLoiTemplateRemote({
+      property,
+      offerPrice: Math.round(property.avmValue * 0.62),
+      closingDays: 21,
+    })
+      .then((tmpl) => {
+        if (!cancelled && tmpl) setGeneratedDoc((prev) => prev || tmpl);
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [property]);
 
   const handleRunAiBrief = async () => {
     if (!hasProAccess) {
@@ -646,7 +716,10 @@ export const PropertyDossierModal: React.FC<PropertyDossierModalProps> = ({
         body: JSON.stringify({ property, docType, offerPrice, closingDays: 21 }),
       });
       const data = (await resp.json()) as { content?: string };
-      const finalText = data.content || buildLocalizedLoiTemplate(property, offerPrice);
+      const finalText =
+        data.content ||
+        (await fetchLoiTemplateRemote({ property, offerPrice, closingDays: 21 })) ||
+        '';
       setGeneratedDoc(finalText);
       await onSaveDocument({
         propertyId: property.id,
@@ -2203,7 +2276,12 @@ export const PropertyDossierModal: React.FC<PropertyDossierModalProps> = ({
             )}
 
             {/* TAB 5: HYPER-LOCAL COUNTY RESOURCES */}
-            {activeTab === 'resources' && (
+            {activeTab === 'resources' && !countyResources && (
+              <div className="rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] p-6 text-sm text-slate-500 dark:text-slate-400">
+                Loading localized {property.county}, {property.state} probate court and assessor resources...
+              </div>
+            )}
+            {activeTab === 'resources' && countyResources && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <div className="lg:col-span-6 space-y-6">
                   <div className="rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] p-6 space-y-4">

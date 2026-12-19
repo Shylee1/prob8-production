@@ -3,9 +3,17 @@ import assert from 'node:assert/strict';
 import {
   buildGrandfatheredUserBillingMetadata,
   calculateCohortEarnoutSummary,
+  calculateStateSalesTaxNexus,
+  calculateSubscriptionChargeUsd,
+  canTransitionCommissionStatus,
+  getPublicPricingSnapshot,
   getPublicProPriceUsd,
+  hasRawCardOrBankData,
+  isForbiddenLifetimePromoCode,
+  normalizeGatewayWebhook,
   processWebhookIdempotently,
   resolveRenewalChargeUsd,
+  transitionSubscriptionState,
   type WebhookIngestionState,
 } from './billingLedgerEngine';
 import type { RegisteredUserRecord } from '../types';
@@ -168,3 +176,148 @@ test('Rule 4-5: Webhook idempotency prevents double payouts/revenue while isolat
   assert.equal(earnout.netRevenueUsd, 144.38);
   assert.equal(earnout.earnoutPayoutDueUsd, 28.88);
 });
+
+test('§8.1 Autonomous pricing snapshot, cancel loses $199 lock, annual 2-months-free, Refer-3 manual redemption, 14-day dunning & zero lifetime codes', () => {
+  const pre = getPublicPricingSnapshot(998);
+  assert.equal(pre.proMonthlyUsd, 199);
+  assert.equal(pre.earlyAdopterRemaining, 2);
+  assert.equal(pre.proAnnualUsd, 1990);
+  assert.equal(pre.lifetimePubliclyAvailable, false);
+  assert.equal(pre.autoLaunchDiscountUsd, 0);
+
+  const post = getPublicPricingSnapshot(1000);
+  assert.equal(post.proMonthlyUsd, 299);
+  assert.equal(post.earlyAdopterRemaining, 0);
+  assert.equal(post.earlyAdopterActive, false);
+  assert.equal(post.proAnnualUsd, 2990);
+
+  // Annual 2-months-free calculation
+  assert.deepEqual(
+    calculateSubscriptionChargeUsd({ monthlyRateUsd: 199, interval: 'annual' }),
+    { grossUsd: 1990, billingInterval: 'annual', appliedFreeMonth: false }
+  );
+
+  // Forbidden lifetime promo codes rejected
+  assert.equal(isForbiddenLifetimePromoCode('LIFETIME100'), true);
+  assert.equal(isForbiddenLifetimePromoCode('VIP_LIFE'), true);
+  assert.equal(isForbiddenLifetimePromoCode('FALL20'), false);
+
+  const baseUser: RegisteredUserRecord = {
+    id: 'u_81',
+    email: 'early@prob8.app',
+    fullName: 'Early Investor',
+    signedUpAt: '2026-01-01T00:00:00Z',
+    subscriptionTier: 'free',
+    isAdmin: false,
+    forcePasswordChange: false,
+    bankedFreeMonths: 0,
+    paidReferralsCount: 2,
+  };
+
+  // Subscribe under cap -> locked $199
+  const act1 = transitionSubscriptionState(baseUser, 'activate_pro', { activePaidCount: 420 });
+  assert.equal(act1.ok, true);
+  assert.equal(act1.user.lockedPlanPrice, 199);
+  assert.equal(act1.nextChargeUsd, 199);
+
+  // 3rd paid referral grants 1 banked credit without auto-applying
+  const ref3 = transitionSubscriptionState(act1.user, 'grant_referral_credit', { activePaidCount: 421 });
+  assert.equal(ref3.user.bankedFreeMonths, 1);
+
+  // Manual redemption zeroes next cycle and decrements credit
+  const red = transitionSubscriptionState(ref3.user, 'redeem_free_month', { activePaidCount: 421 });
+  assert.equal(red.ok, true);
+  assert.equal(red.nextChargeUsd, 0);
+  assert.equal(red.user.bankedFreeMonths, 0);
+  assert.equal(transitionSubscriptionState(red.user, 'redeem_free_month', { activePaidCount: 421 }).ok, false);
+
+  // Pause retains $199 lock; resume restores active
+  const paused = transitionSubscriptionState(red.user, 'pause', { activePaidCount: 1200, pauseDays: 30 });
+  assert.equal(paused.user.billingStatus, 'paused');
+  assert.equal(paused.user.lockedPlanPrice, 199);
+  const resumed = transitionSubscriptionState(paused.user, 'resume', { activePaidCount: 1200 });
+  assert.equal(resumed.user.billingStatus, 'active');
+  assert.equal(resumed.nextChargeUsd, 199);
+
+  // Cancel loses $199 grandfather lock when returning after 1,000 paid subs
+  const cancelled = transitionSubscriptionState(resumed.user, 'cancel', { activePaidCount: 1200, reason: 'budget' });
+  assert.equal(cancelled.user.subscriptionTier, 'free');
+  assert.equal(cancelled.user.lockedPlanPrice, undefined);
+  const returned = transitionSubscriptionState(cancelled.user, 'activate_pro', { activePaidCount: 1200 });
+  assert.equal(returned.user.lockedPlanPrice, 299);
+
+  // 14-day dunning retries exhaust on 4th failure
+  let dUser = returned.user;
+  for (let i = 1; i <= 3; i++) {
+    const r = transitionSubscriptionState(dUser, 'record_payment_failed', { activePaidCount: 1200 });
+    assert.equal(r.user.billingStatus, 'past_due');
+    assert.equal(r.dunningExhausted, false);
+    dUser = r.user;
+  }
+  const exhausted = transitionSubscriptionState(dUser, 'record_payment_failed', { activePaidCount: 1200 });
+  assert.equal(exhausted.dunningExhausted, true);
+  assert.equal(exhausted.user.subscriptionTier, 'free');
+  assert.equal(exhausted.user.billingStatus, 'cancelled');
+});
+
+test('§8.2 Zero-custody PAN guard, pluggable PPCP/legacy webhook normalizer, commission state transitions & sales-tax nexus', () => {
+  // Zero-custody rejects raw card or bank keys even nested
+  assert.equal(hasRawCardOrBankData({ userEmail: 'a@b.com', cardNumber: '4111' }), true);
+  assert.equal(hasRawCardOrBankData({ nested: { cvv: '123' } }), true);
+  assert.equal(hasRawCardOrBankData({ nested: { routing_number: '021000021' } }), true);
+  assert.equal(hasRawCardOrBankData({ processor: 'paypal_ppcp', transactionId: 'PP-1', userEmail: 'a@b.com' }), false);
+
+  // Normalizes PPCP Advanced Card (2.89% + $0.29) and Stripe Legacy webhooks cleanly
+  const ppcp = normalizeGatewayWebhook({
+    processor: 'paypal_ppcp',
+    resource: { id: 'PPCP_TXN_99' },
+    event_type: 'BILLING.SUBSCRIPTION.RENEWED',
+    userEmail: 'buyer@prob8.app',
+    grossUsd: 199,
+  });
+  assert.ok(ppcp);
+  assert.equal(ppcp.paymentProvider, 'paypal_ppcp');
+  assert.equal(ppcp.transactionId, 'PPCP_TXN_99');
+  assert.equal(ppcp.feeUsd, 6.04);
+
+  const legacy = normalizeGatewayWebhook({
+    provider: 'stripe_legacy',
+    data: { object: { id: 'ch_leg_1' } },
+    type: 'charge.refunded',
+    userEmail: 'old@competitor.com',
+  });
+  assert.ok(legacy);
+  assert.equal(legacy.paymentProvider, 'stripe_legacy');
+  assert.equal(legacy.eventType, 'payment.refunded');
+
+  // Commission lifecycle transitions
+  assert.equal(canTransitionCommissionStatus('pending', 'approved'), true);
+  assert.equal(canTransitionCommissionStatus('pending', 'paid'), false);
+  assert.equal(canTransitionCommissionStatus('approved', 'paid'), true);
+  assert.equal(canTransitionCommissionStatus('paid', 'reversed'), true);
+  assert.equal(canTransitionCommissionStatus('reversed', 'approved'), false);
+
+  // Sales-tax nexus summary
+  const nexus = calculateStateSalesTaxNexus(
+    [
+      {
+        id: 't1',
+        date: '2026-01-01T00:00:00Z',
+        userId: 'u1',
+        userEmail: 'tx@prob8.app',
+        plan: 'Prob8 Pro',
+        processor: 'paypal_ppcp',
+        grossUsd: 199,
+        feeUsd: 6.04,
+        netUsd: 192.96,
+        status: 'paid',
+      },
+    ],
+    [{ email: 'tx@prob8.app', homeState: 'TX' }]
+  );
+  assert.equal(nexus[0].stateCode, 'TX');
+  assert.equal(nexus[0].grossUsd, 199);
+  assert.equal(nexus[0].nexusTriggered, false);
+});
+
+

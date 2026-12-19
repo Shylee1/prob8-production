@@ -495,6 +495,7 @@ export async function fetchAdminErrorTelemetry(limit = 100): Promise<Array<{
   errorMessage: string;
   stackTrace?: string;
   userEmail?: string;
+  metadata?: Record<string, unknown>;
   resolved: boolean;
   createdAt: string;
 }>> {
@@ -508,6 +509,7 @@ export async function fetchAdminErrorTelemetry(limit = 100): Promise<Array<{
     errorMessage: string;
     stackTrace?: string;
     userEmail?: string;
+    metadata?: Record<string, unknown>;
     resolved: boolean;
     createdAt: string;
   }> };

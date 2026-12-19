@@ -130,3 +130,17 @@ export async function fetchCheckoutTotalsRemote(params: {
     };
   };
 }
+
+export async function fetchCountyResourcesRemote<T = Record<string, unknown>>(
+  property: PropertyRecord
+): Promise<T | null> {
+  const resp = await apiFetch('/api/engine/county-resources', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ property }),
+  });
+  if (!resp.ok) return null;
+  const data = (await resp.json()) as { resources?: T };
+  return data.resources ?? null;
+}
+

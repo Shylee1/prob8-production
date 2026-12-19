@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   FileCheck2,
@@ -11,46 +11,66 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { apiFetch } from '../services/dataService';
-import {
-  ALL_51_STATE_COMPLIANCE_RULES,
-  PLATFORM_LEGAL_VERSION_HASH,
-  getComplianceRuleForState,
-} from '../utils/stateComplianceMatrix';
+import type { StateComplianceRule } from '../utils/stateComplianceMatrix';
 
 interface LegalDisclosuresViewProps {
   homeState?: string;
 }
 
 export const LegalDisclosuresView: React.FC<LegalDisclosuresViewProps> = ({ homeState }) => {
-  const activeRule = getComplianceRuleForState(homeState || 'OH');
+  const targetCode = (homeState || 'OH').toUpperCase();
+  const [rules, setRules] = useState<StateComplianceRule[]>([]);
+  const [versionHash, setVersionHash] = useState<string>('loading');
   const [searchQuery, setSearchQuery] = useState('');
   const [consentMsg, setConsentMsg] = useState<string | null>(null);
   const [isLogging, setIsLogging] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    void apiFetch('/api/compliance/rules')
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((data: { versionHash?: string; rules?: StateComplianceRule[] } | null) => {
+        if (cancelled || !data) return;
+        if (data.versionHash) setVersionHash(data.versionHash);
+        if (Array.isArray(data.rules)) setRules(data.rules);
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const activeRule = useMemo<StateComplianceRule | null>(
+    () => rules.find((r) => r.stateCode === targetCode) || rules[0] || null,
+    [rules, targetCode]
+  );
+
   const filteredRules = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return ALL_51_STATE_COMPLIANCE_RULES;
-    return ALL_51_STATE_COMPLIANCE_RULES.filter(
+    if (!q) return rules;
+    return rules.filter(
       (r) =>
         r.stateCode.toLowerCase().includes(q) ||
         r.stateName.toLowerCase().includes(q) ||
         r.statePrivacyAct.toLowerCase().includes(q) ||
         (r.biometricPrivacyAct || '').toLowerCase().includes(q)
     );
-  }, [searchQuery]);
+  }, [rules, searchQuery]);
 
   const handleLogClickwrap = async () => {
     setIsLogging(true);
     setConsentMsg(null);
     try {
+      const stateCode = activeRule?.stateCode || targetCode;
+      const stateName = activeRule?.stateName || stateCode;
       const resp = await apiFetch('/api/compliance/accept-state', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ homeState: activeRule.stateCode }),
+        body: JSON.stringify({ homeState: stateCode }),
       });
       if (resp.ok) {
         setConsentMsg(
-          `Logged acceptance of ${PLATFORM_LEGAL_VERSION_HASH} for ${activeRule.stateName} (${activeRule.stateCode}).`
+          `Logged acceptance of ${versionHash} for ${stateName} (${stateCode}).`
         );
       } else {
         setConsentMsg(`Unable to log acceptance (HTTP ${resp.status}). Sign in to record clickwrap.`);
@@ -71,9 +91,9 @@ export const LegalDisclosuresView: React.FC<LegalDisclosuresViewProps> = ({ home
             Legal, Master Agreements &amp; 51-Jurisdiction Disclosures
           </h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Version Hash: <code className="font-mono">{PLATFORM_LEGAL_VERSION_HASH}</code> · Active Home State:{' '}
+            Version Hash: <code className="font-mono">{versionHash}</code> · Active Home State:{' '}
             <strong className="text-[#0B6B56] dark:text-[#8DF4D6]">
-              {activeRule.stateName} ({activeRule.stateCode}) · {activeRule.timezone}
+              {activeRule ? `${activeRule.stateName} (${activeRule.stateCode}) · ${activeRule.timezone}` : targetCode}
             </strong>
           </p>
         </div>
@@ -102,16 +122,22 @@ export const LegalDisclosuresView: React.FC<LegalDisclosuresViewProps> = ({ home
         <MapPin className="h-5 w-5 text-[#0B6B56] dark:text-[#8DF4D6] shrink-0 mt-0.5" />
         <div className="space-y-1">
           <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-            Active Jurisdiction Profile: {activeRule.stateName} ({activeRule.stateCode})
+            Active Jurisdiction Profile: {activeRule ? `${activeRule.stateName} (${activeRule.stateCode})` : targetCode}
           </h2>
           <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-            <strong>Privacy Statute:</strong> {activeRule.statePrivacyAct}
-            {activeRule.biometricPrivacyAct ? ` · Biometric: ${activeRule.biometricPrivacyAct}` : ''} ·{' '}
-            <strong>Outreach Window:</strong> {activeRule.callingCurfewStart}–{activeRule.callingCurfewEnd}{' '}
-            {activeRule.timezone}
-            {activeRule.sundayCallsProhibited ? ' (Sunday Calls Prohibited)' : ''}
-            {activeRule.maxCallsPer24h ? ` · Max ${activeRule.maxCallsPer24h} calls/24h` : ''} ·{' '}
-            <strong>Arbitration Carve-Out:</strong> {activeRule.arbitrationCarveOut}
+            {activeRule ? (
+              <>
+                <strong>Privacy Statute:</strong> {activeRule.statePrivacyAct}
+                {activeRule.biometricPrivacyAct ? ` · Biometric: ${activeRule.biometricPrivacyAct}` : ''} ·{' '}
+                <strong>Outreach Window:</strong> {activeRule.callingCurfewStart}–{activeRule.callingCurfewEnd}{' '}
+                {activeRule.timezone}
+                {activeRule.sundayCallsProhibited ? ' (Sunday Calls Prohibited)' : ''}
+                {activeRule.maxCallsPer24h ? ` · Max ${activeRule.maxCallsPer24h} calls/24h` : ''} ·{' '}
+                <strong>Arbitration Carve-Out:</strong> {activeRule.arbitrationCarveOut}
+              </>
+            ) : (
+              'Loading verified 51-jurisdiction compliance matrix from server...'
+            )}
           </p>
         </div>
       </section>
@@ -177,7 +203,7 @@ export const LegalDisclosuresView: React.FC<LegalDisclosuresViewProps> = ({ home
               Live 51-Jurisdiction Statutory Compliance Matrix (50 States + D.C.)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Showing {filteredRules.length} of {ALL_51_STATE_COMPLIANCE_RULES.length} jurisdictions.
+              Showing {filteredRules.length} of {rules.length} jurisdictions.
             </p>
           </div>
           <div className="relative w-full sm:w-64">
@@ -195,7 +221,7 @@ export const LegalDisclosuresView: React.FC<LegalDisclosuresViewProps> = ({ home
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[540px] overflow-y-auto pr-1">
           {filteredRules.map((r) => {
-            const isActive = r.stateCode === activeRule.stateCode;
+            const isActive = r.stateCode === (activeRule?.stateCode || targetCode);
             return (
               <article
                 key={r.stateCode}

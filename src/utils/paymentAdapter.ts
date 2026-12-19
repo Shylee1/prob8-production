@@ -78,20 +78,21 @@ export const PAYMENT_PROCESSORS: ProcessorMeta[] = [
     typeLabel: 'Direct Merchant Processor',
     feePct: 0.029,
     feeFixedUsd: 0.3,
-    freezeRiskNote: 'Bank-underwritten dedicated merchant gateway ideal for high-ticket $699 Lifetime licenses.',
+    freezeRiskNote: 'Bank-underwritten dedicated merchant gateway supporting high-volume recurring Pro billing.',
   },
 ];
 
-export const PRO_MONTHLY_USD = 79;
-export const LIFETIME_ONE_TIME_USD = 699;
-export const AFFILIATE_PRO_RECURRING_PCT = 30;
-export const AFFILIATE_LIFETIME_FLAT_USD = 150;
+export const PRO_MONTHLY_USD = 199;
+export const PRO_STANDARD_MONTHLY_USD = 299;
+export const LIFETIME_ONE_TIME_USD = 0; // Admin-comp only ($0); never sold publicly
+export const AFFILIATE_PRO_RECURRING_PCT = 25; // Bronze entry tier (25%-40% Months 1-12, then 0%)
+export const AFFILIATE_LIFETIME_FLAT_USD = 0;
 export const AFFILIATE_COOKIE_DAYS = 60;
 export const AFFILIATE_MIN_PAYOUT_USD = 50;
 
 export function formatTierLabel(tier: SubscriptionTier): string {
-  if (tier === 'vip_lifetime') return 'Prob8 Lifetime ($699)';
-  if (tier === 'pro') return 'Prob8 Pro ($79/mo)';
+  if (tier === 'vip_lifetime') return 'VIP Lifetime ($0 Admin Comp)';
+  if (tier === 'pro') return 'Prob8 Pro ($199/$299/mo)';
   return 'Free Tier ($0/mo)';
 }
 
@@ -268,10 +269,10 @@ export function buildStateLocalizedAffiliateAgreement(params: {
 This Affiliate Partner Agreement ("Agreement") is entered into between Prob8 ("Company") and ${partner} ("Affiliate"), residing in the State of ${state}, under referral code ${params.referralCode}. Affiliate operates strictly as an independent contractor and not an employee, broker, or legal agent of Prob8.
 
 2. AFFILIATE PAY PLAN & ATTRIBUTION
-- Recurring Pro Commission: ${AFFILIATE_PRO_RECURRING_PCT}% recurring monthly ($23.70/mo) on active Prob8 Pro ($${PRO_MONTHLY_USD}/mo) referrals.
-- Lifetime License Commission: $${LIFETIME_ONE_TIME_USD === 699 ? AFFILIATE_LIFETIME_FLAT_USD : 150} one-time flat commission per referred Prob8 Lifetime ($${LIFETIME_ONE_TIME_USD}) license.
+- Recurring Pro Commission: Tiered 25%–40% recurring monthly (starting at ${AFFILIATE_PRO_RECURRING_PCT}%) on active Prob8 Pro ($${PRO_MONTHLY_USD}/$${PRO_STANDARD_MONTHLY_USD}/mo) referrals for Months 1–12, decaying to 0% at Month 13+.
+- VIP Lifetime Comps: Assigned strictly by Founder Admin at $0 comp ($0 affiliate commission; zero public Lifetime sales or promo codes).
 - Attribution Window: ${AFFILIATE_COOKIE_DAYS}-day first/last-touch referral cookie via https://prob8.app/?ref=${params.referralCode}.
-- Payout Schedule & Threshold: Monthly payouts via PayPal or ACH Bank Transfer once accrued payable balance reaches $${AFFILIATE_MIN_PAYOUT_USD}.00 minimum. Self-referrals and fraudulent/refunded transactions are excluded.
+- Payout Schedule & Threshold: NET-30 matured payouts via PayPal Payouts / Hyperwallet once accrued payable balance reaches $${AFFILIATE_MIN_PAYOUT_USD}.00 minimum. Self-referrals and fraudulent/refunded transactions are excluded.
 
 3. STATE-SPECIFIC GOVERNING LAW (${state})
 This Agreement is governed by applicable federal statutes and the commercial contract, independent contractor, and consumer protection laws of the State of ${state}. Affiliate represents that Affiliate holds any local business permit required in ${state} for digital marketing activities and does not engage in unlicensed real estate brokerage.

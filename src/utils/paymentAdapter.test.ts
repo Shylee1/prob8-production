@@ -11,46 +11,47 @@ import {
   validatePromoCode,
 } from './paymentAdapter';
 
-test('formatTierLabel returns unified clear tier names without VIP confusion', () => {
+test('formatTierLabel returns unified §8.1 tier names (zero public Lifetime pricing)', () => {
   assert.equal(formatTierLabel('free'), 'Free Tier ($0/mo)');
-  assert.equal(formatTierLabel('pro'), 'Prob8 Pro ($79/mo)');
-  assert.equal(formatTierLabel('vip_lifetime'), 'Prob8 Lifetime ($699)');
+  assert.equal(formatTierLabel('pro'), 'Prob8 Pro ($199/$299/mo)');
+  assert.equal(formatTierLabel('vip_lifetime'), 'VIP Lifetime ($0 Admin Comp)');
 });
 
-test('calculateCheckoutTotals calculates $79 Pro and $699 Lifetime via Paddle and trials at $0', () => {
+test('calculateCheckoutTotals calculates $199 Early Adopter Pro, $0 Admin Comp Lifetime, and $0 trial', () => {
   const pro = calculateCheckoutTotals({ plan: 'pro', processor: 'paddle' });
-  assert.equal(pro.grossUsd, 79);
-  assert.equal(pro.feeUsd, 4.45);
-  assert.equal(pro.netUsd, 74.55);
+  assert.equal(pro.grossUsd, 199);
+  assert.equal(pro.feeUsd, 10.45);
+  assert.equal(pro.netUsd, 188.55);
 
-  const lifetime = calculateCheckoutTotals({ plan: 'vip_lifetime', processor: 'square', discountPct: 10 });
-  assert.equal(lifetime.grossUsd, 629.1);
-  assert.ok(lifetime.netUsd > 600);
+  const lifetimeComp = calculateCheckoutTotals({ plan: 'vip_lifetime', processor: 'square', discountPct: 10 });
+  assert.equal(lifetimeComp.grossUsd, 0);
+  assert.equal(lifetimeComp.netUsd, 0);
 
   const trial = calculateCheckoutTotals({ plan: 'pro', processor: 'paddle', isTrial: true });
   assert.equal(trial.grossUsd, 0);
   assert.equal(trial.netUsd, 0);
 });
 
-test('calculateAffiliateCommission applies 30% recurring Pro and $150 flat Lifetime math', () => {
+test('calculateAffiliateCommission applies 25% Bronze entry recurring rate and $0 comp Lifetime math', () => {
   const res = calculateAffiliateCommission(4, 2);
-  assert.equal(res.monthlyRecurringUsd, 94.8);
-  assert.equal(res.lifetimeFlatUsd, 300);
-  assert.equal(res.totalCommissionUsd, 394.8);
+  assert.equal(res.monthlyRecurringUsd, 199);
+  assert.equal(res.lifetimeFlatUsd, 0);
+  assert.equal(res.totalCommissionUsd, 199);
 
   assert.equal(isEligibleForAffiliatePayout({ commissionsOwedUsd: 49.99 }), false);
   assert.equal(isEligibleForAffiliatePayout({ commissionsOwedUsd: 50 }), true);
 });
 
-test('buildStateLocalizedAffiliateAgreement embeds state jurisdiction and 30%/$150 terms', () => {
+test('buildStateLocalizedAffiliateAgreement embeds state jurisdiction, 25%-40% tiered cap, and zero public Lifetime', () => {
   const doc = buildStateLocalizedAffiliateAgreement({
     partnerName: 'Jordan Vance',
     stateOfResidence: 'TX',
-    referralCode: 'JORDAN30',
+    referralCode: 'JORDAN25',
   });
   assert.match(doc, /TX JURISDICTION/);
-  assert.match(doc, /30% recurring/);
-  assert.match(doc, /\$150/);
+  assert.match(doc, /25%–40%/);
+  assert.match(doc, /Months 1–12/);
+  assert.match(doc, /\$0 comp/);
   assert.match(doc, /60-day/);
 });
 
@@ -61,16 +62,16 @@ test('exportLedgerToCsv generates valid CSV header and rows', () => {
       date: '2026-11-14T10:00:00.000Z',
       userId: 'u-1',
       userEmail: 'buyer@example.com',
-      plan: 'Prob8 Lifetime ($699)',
-      processor: 'paddle',
-      grossUsd: 699,
-      feeUsd: 35.45,
-      netUsd: 663.55,
+      plan: 'Prob8 Pro ($199/mo)',
+      processor: 'paypal_ppcp',
+      grossUsd: 199,
+      feeUsd: 6.04,
+      netUsd: 192.96,
       status: 'paid',
     },
   ]);
   assert.match(csv, /Transaction ID,Date,User Email/);
-  assert.match(csv, /txn-1,2026-11-14,buyer@example\.com,Prob8 Lifetime \(\$699\),paddle,,699\.00,35\.45,663\.55,paid,/);
+  assert.match(csv, /txn-1,2026-11-14,buyer@example\.com,Prob8 Pro \(\$199\/mo\),paypal_ppcp,,199\.00,6\.04,192\.96,paid,/);
 });
 
 test('validatePromoCode validates active, paused, exhausted, expired, and unknown codes', () => {
@@ -141,5 +142,3 @@ test('extractReferralParams parses ?ref= parameter cleanly', () => {
     refCode: undefined,
   });
 });
-
-

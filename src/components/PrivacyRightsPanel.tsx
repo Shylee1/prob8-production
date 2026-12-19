@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Download, Scale, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { apiFetch } from '../services/dataService';
 import type { PrivacyOptOutRequest, UserProfile } from '../types';
-import { getComplianceRuleForState } from '../utils/stateComplianceMatrix';
+import type { StateComplianceRule } from '../utils/stateComplianceMatrix';
 
 interface PrivacyRightsPanelProps {
   profile: UserProfile;
@@ -21,12 +21,29 @@ export const PrivacyRightsPanel: React.FC<PrivacyRightsPanelProps> = ({
   profile,
   onOpenLegal,
 }) => {
-  const rule = getComplianceRuleForState(profile.homeState);
+  const [rule, setRule] = useState<StateComplianceRule | null>(null);
   const [requests, setRequests] = useState<PrivacyOptOutRequest[]>([]);
   const [suppressionTarget, setSuppressionTarget] = useState('');
   const [notes, setNotes] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+
+  const activeStateCode = (rule?.stateCode || profile.homeState || 'OH').toUpperCase();
+  const activeStateName = rule?.stateName || activeStateCode;
+
+  useEffect(() => {
+    let cancelled = false;
+    const code = encodeURIComponent((profile.homeState || 'OH').toUpperCase());
+    void apiFetch(`/api/compliance/rules?state=${code}`)
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((data: { rule?: StateComplianceRule | null } | null) => {
+        if (!cancelled && data?.rule) setRule(data.rule);
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [profile.homeState]);
 
   const loadRequests = async () => {
     try {
@@ -52,7 +69,7 @@ export const PrivacyRightsPanel: React.FC<PrivacyRightsPanelProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          stateCode: rule.stateCode,
+          stateCode: activeStateCode,
           requestType,
           targetPhoneOrAddress: customTarget || suppressionTarget.trim() || undefined,
           notes: notes.trim() || undefined,
@@ -68,7 +85,7 @@ export const PrivacyRightsPanel: React.FC<PrivacyRightsPanelProps> = ({
       }
       setSuppressionTarget('');
       setNotes('');
-      setStatusMsg(`${REQUEST_LABELS[requestType]} logged for ${rule.stateName}.`);
+      setStatusMsg(`${REQUEST_LABELS[requestType]} logged for ${activeStateName}.`);
     } catch {
       setStatusMsg('Network error while submitting privacy request.');
     } finally {
@@ -89,7 +106,7 @@ export const PrivacyRightsPanel: React.FC<PrivacyRightsPanelProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `prob8-dsar-export-${rule.stateCode.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.${format}`;
+      a.download = `prob8-dsar-export-${activeStateCode.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.${format}`;
       a.click();
       URL.revokeObjectURL(url);
       setStatusMsg(`DSAR ${format.toUpperCase()} export downloaded.`);
@@ -113,8 +130,11 @@ export const PrivacyRightsPanel: React.FC<PrivacyRightsPanelProps> = ({
             State Privacy Rights, DSAR &amp; Suppression Center
           </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Active statute: <strong className="text-slate-800 dark:text-slate-200">{rule.statePrivacyAct}</strong>
-            {rule.biometricPrivacyAct ? ` · Biometric: ${rule.biometricPrivacyAct}` : ''} ({rule.stateName})
+            Active statute:{' '}
+            <strong className="text-slate-800 dark:text-slate-200">
+              {rule ? rule.statePrivacyAct : 'Loading jurisdiction rule...'}
+            </strong>
+            {rule?.biometricPrivacyAct ? ` · Biometric: ${rule.biometricPrivacyAct}` : ''} ({activeStateName})
           </p>
         </div>
         {onOpenLegal && (

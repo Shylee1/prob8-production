@@ -1,0 +1,30 @@
+name: Billing Dunning Retries (14-Day Recovery)
+
+on:
+  schedule:
+    - cron: "0 14 * * *" # Daily 9:00 AM ET / 6:00 AM PT
+  workflow_dispatch:
+
+concurrency:
+  group: prob8-billing-dunning
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  dunning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PROB8_APP_URL: ${{ secrets.PROB8_APP_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+    steps:
+      - name: Trigger CRON_SECRET-guarded 14-day failed-card dunning processor
+        if: env.PROB8_APP_URL != '' && env.CRON_SECRET != ''
+        run: |
+          curl --fail --silent --show-error -m 30 \
+            -X POST \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            -H "Content-Type: application/json" \
+            "${PROB8_APP_URL%/}/api/cron/billing-dunning"

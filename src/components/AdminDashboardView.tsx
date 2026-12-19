@@ -16,6 +16,8 @@ import {
   Inbox,
   KeyRound,
   Link2,
+  Megaphone,
+  Network,
   Plug,
   Plus,
   RefreshCw,
@@ -68,6 +70,11 @@ import {
   findRefundableTransactionForTicket,
 } from '../utils/supportAndRefunds';
 import { AdminDocumentTriagePanel } from './AdminDocumentTriagePanel';
+import { AdminBroadcastPanel } from './AdminBroadcastPanel';
+import { AdminCrawlerGraphPanel } from './AdminCrawlerGraphPanel';
+import { AdminInvestigationPanel } from './AdminInvestigationPanel';
+import { AdminOpsSettingsPanel } from './AdminOpsSettingsPanel';
+import { AdminFloatingAiChat } from './AdminFloatingAiChat';
 
 interface EnvVarStatus {
   name: string;
@@ -77,7 +84,7 @@ interface EnvVarStatus {
   purpose: string;
 }
 
-type AdminTab = 'overview' | 'financials' | 'users' | 'affiliates' | 'promos_integrations' | 'inbox' | 'triage';
+type AdminTab = 'overview' | 'financials' | 'users' | 'affiliates' | 'promos_integrations' | 'inbox' | 'triage' | 'broadcasts' | 'crawlers_graph' | 'investigation' | 'ops_audit';
 
 interface AdminDashboardViewProps {
   adminEmail: string;
@@ -223,14 +230,30 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const [auditLogsCount, setAuditLogsCount] = useState<number>(0);
   const [openErrorsCount, setOpenErrorsCount] = useState<number>(0);
-  const [openErrorsList, setOpenErrorsList] = useState<Array<{ id: string; errorMessage: string; route?: string }>>([]);
+  const [openErrorsList, setOpenErrorsList] = useState<
+    Array<{
+      id: string;
+      source: string;
+      severity: string;
+      route?: string;
+      errorMessage: string;
+      stackTrace?: string;
+      userEmail?: string;
+      metadata?: Record<string, unknown>;
+      createdAt: string;
+    }>
+  >([]);
+  const [copiedErrorId, setCopiedErrorId] = useState<string | null>(null);
   const [recentSecurityLogs, setRecentSecurityLogs] = useState<Array<{ id: string; action: string; actorEmail: string; createdAt: string }>>([]);
+
+  const [realDailySearches, setRealDailySearches] = useState<number>(0);
 
   const loadEnvStatus = async () => {
     setIsRefreshingEnv(true);
     try {
-      const [envResp, logs, errs] = await Promise.all([
+      const [envResp, searchResp, logs, errs] = await Promise.all([
         apiFetch('/api/system/env-status'),
+        apiFetch('/api/admin/telemetry/search-summary').catch(() => null),
         fetchAdminAuditLogs(50).catch(() => []),
         fetchAdminErrorTelemetry(50).catch(() => []),
       ]);
@@ -239,13 +262,90 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         setEnvPlatform(data.platform);
         setEnvVars(data.vars);
       }
+      if (searchResp && searchResp.ok) {
+        const sData = (await searchResp.json()) as { dailySearches?: number };
+        setRealDailySearches(Number(sData.dailySearches || 0));
+      }
       setAuditLogsCount(logs.length);
       const unresolved = errs.filter((e) => !e.resolved);
       setOpenErrorsCount(unresolved.length);
-      setOpenErrorsList(unresolved.slice(0, 3).map((e) => ({ id: e.id, errorMessage: e.errorMessage, route: e.route })));
+      setOpenErrorsList(unresolved.slice(0, 8));
       setRecentSecurityLogs(logs.slice(0, 4).map((l) => ({ id: l.id, action: l.action, actorEmail: l.actorEmail, createdAt: l.createdAt })));
     } finally {
       setIsRefreshingEnv(false);
+    }
+  };
+
+  const describeFault = (err: (typeof openErrorsList)[number]) => {
+    const stackLines = (err.stackTrace || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /\.(tsx?|jsx?|mjs|cjs):\d+/.test(l) || /at\s+/.test(l));
+    const fileLineMatch = (err.stackTrace || '').match(/([\w./\\-]+\.(?:tsx?|jsx?|mjs|cjs):\d+(?::\d+)?)/);
+    const metaCounty = typeof err.metadata?.county === 'string' ? err.metadata.county : undefined;
+    const metaState =
+      typeof err.metadata?.stateCode === 'string'
+        ? err.metadata.stateCode
+        : typeof err.metadata?.state === 'string'
+          ? err.metadata.state
+          : undefined;
+    const locationParts = [
+      err.route || '/',
+      fileLineMatch ? `source ${fileLineMatch[1]}` : null,
+      metaCounty ? `county ${metaCounty}` : null,
+      metaState ? `state ${metaState}` : null,
+    ].filter(Boolean);
+    const msgLower = err.errorMessage.toLowerCase();
+    let why = 'An unexpected runtime exception occurred inside the application.';
+    if (msgLower.includes('401') || msgLower.includes('auth') || msgLower.includes('session')) {
+      why = 'Authentication or session verification failed before the action completed.';
+    } else if (msgLower.includes('403') || msgLower.includes('forbidden') || msgLower.includes('permission')) {
+      why = 'Access control blocked this request because the caller lacked required permissions.';
+    } else if (msgLower.includes('postgres') || msgLower.includes('sql') || msgLower.includes('relation') || msgLower.includes('database')) {
+      why = 'Database query or connection failed (check DATABASE_URL, schema migrations, or pool limits).';
+    } else if (msgLower.includes('timeout') || msgLower.includes('fetch') || msgLower.includes('network') || msgLower.includes('econn')) {
+      why = 'Upstream network request or external county portal timed out or refused connection.';
+    } else if (msgLower.includes('parse') || msgLower.includes('json') || msgLower.includes('ocr') || msgLower.includes('pdf')) {
+      why = 'Document or response payload could not be parsed cleanly into structured fields.';
+    } else if (err.source === 'client') {
+      why = 'A browser UI component threw an unhandled exception during rendering or event handling.';
+    }
+    return {
+      whatBroke: `[${err.source.toUpperCase()} / ${err.severity.toUpperCase()}] ${err.errorMessage}`,
+      exactLocation: locationParts.join(' · '),
+      whyFailed: why,
+      timestamp: new Date(err.createdAt).toLocaleString(),
+      affected: [err.userEmail || 'system / anonymous', metaState ? `State: ${metaState}` : null].filter(Boolean).join(' · '),
+      topStack: stackLines.slice(0, 4).join('\n'),
+    };
+  };
+
+  const handleCopyDiagnosticPrompt = async (err: (typeof openErrorsList)[number]) => {
+    const info = describeFault(err);
+    const prompt = [
+      'Prob8 Production Error Diagnostic Request',
+      '========================================',
+      `What broke: ${info.whatBroke}`,
+      `Exact location: ${info.exactLocation}`,
+      `Why it likely failed: ${info.whyFailed}`,
+      `Timestamp: ${info.timestamp}`,
+      `Affected user/state: ${info.affected}`,
+      `Error ID: ${err.id}`,
+      info.topStack ? `\nStack trace (top frames):\n${info.topStack}` : '',
+      err.metadata && Object.keys(err.metadata).length > 0
+        ? `\nMetadata:\n${JSON.stringify(err.metadata, null, 2)}`
+        : '',
+      '\nPlease diagnose the root cause and provide the exact minimal TypeScript/Express/React fix.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopiedErrorId(err.id);
+      notify('Copied diagnostic prompt to clipboard.');
+      window.setTimeout(() => setCopiedErrorId((prev) => (prev === err.id ? null : prev)), 2500);
+    } catch {
+      notify('Clipboard access unavailable in this browser context.');
     }
   };
 
@@ -254,21 +354,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   }, [adminEmail]);
 
   const kpis = useMemo(() => {
-    const activePro = users.filter((u) => u.subscriptionTier === 'pro' && u.status !== 'suspended').length;
+    const activeProUsers = users.filter((u) => u.subscriptionTier === 'pro' && u.status !== 'suspended');
+    const activePro = activeProUsers.length;
     const freeCount = users.filter((u) => u.subscriptionTier === 'free' && u.status !== 'suspended').length;
     const lifetimeCount = users.filter((u) => u.subscriptionTier === 'vip_lifetime').length;
     const paidTxns = ledgerTransactions.filter((t) => t.status === 'paid');
     const refundedTxns = ledgerTransactions.filter((t) => t.status === 'refunded');
     const ledgerGross = paidTxns.reduce((s, t) => s + t.grossUsd, 0);
     const ledgerFees = paidTxns.reduce((s, t) => s + t.feeUsd, 0);
-    const lifetimeRev = paidTxns
-      .filter((t) => t.plan === 'Prob8 Lifetime ($699)')
+    const annualRev = paidTxns
+      .filter((t) => t.plan.toLowerCase().includes('annual'))
       .reduce((s, t) => s + t.grossUsd, 0);
-    const mrr = activePro * 79;
+    const mrr = activeProUsers.reduce((s, u) => s + (u.lockedPlanPrice ?? 199), 0);
     const grossRevenue = Math.max(mrr, ledgerGross);
     const netProfit = Math.max(0, grossRevenue - ledgerFees);
     const commissionsOwed = affiliates.reduce((s, a) => s + (a.commissionsOwedUsd ?? 0), 0);
-    const dailySearches = 380 + users.length * 14 + ledgerTransactions.length * 6;
+    const dailySearches = realDailySearches;
     const refundRate =
       ledgerTransactions.length > 0
         ? Number(((refundedTxns.length / ledgerTransactions.length) * 100).toFixed(1))
@@ -277,7 +378,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     return {
       grossRevenue,
       mrr,
-      lifetimeRev,
+      annualRev,
       netProfit,
       totalUsers: users.length,
       activePro,
@@ -290,7 +391,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       ledgerFees,
       promoRedemptions,
     };
-  }, [users, affiliates, ledgerTransactions, promoCodes]);
+  }, [users, affiliates, ledgerTransactions, promoCodes, realDailySearches]);
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -448,11 +549,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       icon: <Inbox className="h-4 w-4" />,
     },
     { id: 'triage', label: '7. Doc Triage & Vaults', icon: <FileText className="h-4 w-4" /> },
+    { id: 'broadcasts', label: '8. Broadcasts', icon: <Megaphone className="h-4 w-4" /> },
+    { id: 'crawlers_graph', label: '9. Crawlers & Graph', icon: <Network className="h-4 w-4" /> },
+    { id: 'investigation', label: '10. Investigation & Paydays', icon: <Search className="h-4 w-4" /> },
+    { id: 'ops_audit', label: '11. Ops, Alerts & Audit', icon: <KeyRound className="h-4 w-4" /> },
   ];
 
   const chartBars = [
     { label: 'Pro MRR', value: kpis.mrr, color: '#0B6B56' },
-    { label: 'Lifetime', value: kpis.lifetimeRev, color: '#4F46E5' },
+    { label: 'Annual', value: kpis.annualRev, color: '#4F46E5' },
     { label: 'Net Profit', value: kpis.netProfit, color: '#10B981' },
     { label: 'Proc. Fees', value: kpis.ledgerFees, color: '#F59E0B' },
     { label: 'Aff. Owed', value: kpis.commissionsOwed, color: '#EC4899' },
@@ -522,13 +627,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             {[
               { label: 'Gross Revenue', value: formatCurrency(kpis.grossRevenue), sub: 'All paid checkouts' },
               { label: 'Monthly MRR', value: formatCurrency(kpis.mrr), sub: `ARR ${formatCurrency(kpis.mrr * 12)}` },
-              { label: 'Lifetime Revenue', value: formatCurrency(kpis.lifetimeRev), sub: '$699 one-time licenses' },
+              { label: 'Annual Billing', value: formatCurrency(kpis.annualRev), sub: '10× monthly (2 mo free)' },
               { label: 'Net Profit', value: formatCurrency(kpis.netProfit), sub: 'After processor fees' },
               { label: 'Total Users', value: kpis.totalUsers.toLocaleString(), sub: `${kpis.freeCount} Free tier` },
-              { label: 'Active Pro ($79/mo)', value: kpis.activePro.toLocaleString(), sub: 'Recurring subscribers' },
-              { label: 'Lifetime Members', value: kpis.lifetimeCount.toLocaleString(), sub: 'Paid + Admin granted' },
-              { label: 'Active Affiliates', value: kpis.activeAffiliates.toLocaleString(), sub: '30% Pro / $150 Life' },
-              { label: 'Commissions Owed', value: formatCurrency(kpis.commissionsOwed), sub: '$50 min monthly batch' },
+              { label: 'Active Pro ($199/$299)', value: kpis.activePro.toLocaleString(), sub: 'Per-user locked rates' },
+              { label: 'Admin VIP Comps', value: kpis.lifetimeCount.toLocaleString(), sub: '$0 founder-granted only' },
+              { label: 'Active Affiliates', value: kpis.activeAffiliates.toLocaleString(), sub: '25%–40% tiered (12 mo cap)' },
+              { label: 'Commissions Owed', value: formatCurrency(kpis.commissionsOwed), sub: '$50 min NET-30 batch' },
               { label: 'Daily Searches', value: kpis.dailySearches.toLocaleString(), sub: '50 States + DC queries' },
             ].map((card) => (
               <div
@@ -603,8 +708,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </h2>
                 {[
                   { label: 'Free Tier ($0/mo)', count: kpis.freeCount, color: 'bg-slate-400' },
-                  { label: 'Prob8 Pro ($79/mo)', count: kpis.activePro, color: 'bg-[#0B6B56]' },
-                  { label: 'Prob8 Lifetime ($699)', count: kpis.lifetimeCount, color: 'bg-[#0B6B56]' },
+                  { label: 'Prob8 Pro ($199/$299 Locked)', count: kpis.activePro, color: 'bg-[#0B6B56]' },
+                  { label: 'VIP Lifetime ($0 Admin Comp)', count: kpis.lifetimeCount, color: 'bg-[#0B6B56]' },
                 ].map((row) => {
                   const pct = kpis.totalUsers > 0 ? Math.round((row.count / kpis.totalUsers) * 100) : 0;
                   return (
@@ -653,23 +758,52 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </div>
                 )}
                 {openErrorsList.length > 0 && (
-                  <div className="space-y-1.5 border-t border-rose-200 dark:border-rose-900/50 pt-2 text-[11px]">
-                    {openErrorsList.map((err) => (
-                      <div key={err.id} className="flex items-center justify-between gap-2 text-rose-700 dark:text-rose-300">
-                        <span className="truncate font-mono">{err.route || '/'}: {err.errorMessage}</span>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (await resolveAdminErrorTelemetry(err.id)) {
-                              void loadEnvStatus();
-                            }
-                          }}
-                          className="shrink-0 rounded border border-rose-300 dark:border-rose-800 px-2 py-0.5 text-[10px] font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                  <div className="space-y-2 border-t border-rose-200 dark:border-rose-900/50 pt-3 text-[11px]">
+                    {openErrorsList.map((err) => {
+                      const fault = describeFault(err);
+                      return (
+                        <div
+                          key={err.id}
+                          data-testid={`telemetry-fault-${err.id}`}
+                          className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/25 p-3 space-y-1.5 text-rose-900 dark:text-rose-100"
                         >
-                          Resolve
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <p className="font-semibold break-words">What broke: {fault.whatBroke}</p>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyDiagnosticPrompt(err)}
+                                data-agent-action="admin.copy_diagnostic_prompt"
+                                className="inline-flex items-center gap-1 rounded border border-[#0B6B56]/40 bg-white dark:bg-[#08101C] px-2 py-0.5 text-[10px] font-semibold text-[#0B6B56] dark:text-[#8DF4D6] hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                              >
+                                {copiedErrorId === err.id ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                {copiedErrorId === err.id ? 'Copied Prompt' : 'Copy Diagnostic Prompt (For Google / AI)'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (await resolveAdminErrorTelemetry(err.id)) {
+                                    void loadEnvStatus();
+                                  }
+                                }}
+                                className="rounded border border-rose-300 dark:border-rose-800 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/50"
+                              >
+                                Resolve
+                              </button>
+                            </div>
+                          </div>
+                          <p className="font-mono text-[10px] text-rose-800/90 dark:text-rose-200/90">
+                            Location: {fault.exactLocation}
+                          </p>
+                          <p className="text-slate-700 dark:text-slate-300">
+                            <strong>Why it failed:</strong> {fault.whyFailed}
+                          </p>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {fault.timestamp} · Affected: {fault.affected}
+                          </p>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -962,8 +1096,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               >
                 <option value="all">All Accounts</option>
                 <option value="free">Free Tier ($0/mo)</option>
-                <option value="pro">Prob8 Pro ($79/mo)</option>
-                <option value="vip_lifetime">Prob8 Lifetime ($699 / Free Grant)</option>
+                <option value="pro">Prob8 Pro ($199/$299)</option>
+                <option value="vip_lifetime">VIP Lifetime ($0 Admin Comp Only)</option>
                 <option value="suspended">Suspended</option>
               </select>
               <div className="relative w-full sm:w-64">
@@ -986,7 +1120,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <tr className="border-b border-[#E2EBEB] dark:border-[#172A46] text-left text-slate-500 dark:text-slate-400">
                   <th className="py-2.5 pr-4">User</th>
                   <th className="py-2.5 pr-4">Sign-Up</th>
-                  <th className="py-2.5 pr-4">Current Plan</th>
+                  <th className="py-2.5 pr-4">Current Plan / Cohort</th>
                   <th className="py-2.5 pr-4">Change Tier</th>
                   <th className="py-2.5">1-Click Admin Actions</th>
                 </tr>
@@ -1018,7 +1152,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         {formatDateShort(u.signedUpAt)}
                       </td>
                       <td className="py-3 pr-4 font-mono font-semibold text-[#0B6B56] dark:text-[#8DF4D6]">
-                        {formatTierLabel(u.subscriptionTier)}
+                        {isLifetime
+                          ? 'VIP Lifetime ($0 Comp)'
+                          : u.subscriptionTier === 'pro'
+                            ? `Pro ($${u.lockedPlanPrice ?? 199}/mo)`
+                            : 'Free ($0/mo)'}
+                        <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                          {u.cohortTag || u.acquisitionSource || 'organic'} · {u.billingStatus || 'active'}
+                        </div>
                       </td>
                       <td className="py-3 pr-4">
                         {isFounder ? (
@@ -1031,8 +1172,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             className="h-8 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-2.5 text-xs font-semibold"
                           >
                             <option value="free">Free Tier ($0/mo)</option>
-                            <option value="pro">Prob8 Pro ($79/mo)</option>
-                            <option value="vip_lifetime">Prob8 Lifetime ($699)</option>
+                            <option value="pro">Prob8 Pro</option>
+                            <option value="vip_lifetime">VIP Lifetime ($0 Comp Only)</option>
                           </select>
                         )}
                       </td>
@@ -1045,8 +1186,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 onChangeUserTier(u.id, isLifetime ? 'free' : 'vip_lifetime');
                                 notify(
                                   isLifetime
-                                    ? `Revoked Free Lifetime from ${u.email}.`
-                                    : `Granted Free Lifetime access to ${u.email}.`
+                                    ? `Revoked VIP Lifetime from ${u.email}.`
+                                    : `Granted Admin-Only VIP Lifetime ($0 comp) to ${u.email}.`
                                 );
                               }}
                               className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 font-semibold ${
@@ -1056,7 +1197,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               }`}
                             >
                               <Gift className="h-3.5 w-3.5" />
-                              {isLifetime ? 'Lifetime Granted' : 'Grant Free Lifetime'}
+                              {isLifetime ? 'Lifetime Granted' : 'Grant VIP Lifetime ($0)'}
                             </button>
 
                             <button
@@ -1106,7 +1247,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 Affiliate Partners ({affiliates.length})
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                30% Pro recurring ($23.70/mo) + $150 flat Lifetime. Click any partner to inspect compliance dossier &amp; issue payouts.
+                Processor-agnostic tiered commissions (25%–40% for Months 1–12, then 0%). Zero public Lifetime commissions. Click any partner to inspect dossier.
               </p>
             </div>
 
@@ -1386,7 +1527,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   Promo Code Engine ({promoCodes.length})
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Discounts apply cleanly to Prob8 Pro ($79/mo) &amp; Prob8 Lifetime ($699).
+                  Optional campaign discounts apply strictly to Prob8 Pro ($199/$299). Zero Lifetime promo codes are permitted.
                 </p>
               </div>
 
@@ -1560,8 +1701,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     className="mt-1 w-full h-9 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-2.5 font-semibold"
                   >
                     <option value="all_events">All Events</option>
-                    <option value="pro_signup">Prob8 Pro ($79/mo) Signup</option>
-                    <option value="lifetime_purchase">Prob8 Lifetime ($699) Purchase</option>
+                    <option value="pro_signup">Prob8 Pro ($199/$299) Signup</option>
+                    <option value="lifetime_purchase">Admin VIP Lifetime ($0 Comp) Grant</option>
                     <option value="deal_closed">Pipeline Deal Closed</option>
                     <option value="new_probate_lead">New Probate Lead Saved</option>
                     <option value="skip_trace">Built-In Skip Trace Complete</option>
@@ -2065,6 +2206,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       )}
 
       {activeTab === 'triage' && <AdminDocumentTriagePanel onNotify={notify} />}
+      {activeTab === 'broadcasts' && <AdminBroadcastPanel users={users} onNotify={notify} />}
+      {activeTab === 'crawlers_graph' && <AdminCrawlerGraphPanel onNotify={notify} />}
+      {activeTab === 'investigation' && (
+        <AdminInvestigationPanel
+          users={users}
+          affiliates={affiliates}
+          stagedBatches={stagedBatches}
+          onNotify={notify}
+        />
+      )}
+      {activeTab === 'ops_audit' && <AdminOpsSettingsPanel onNotify={notify} />}
+      <AdminFloatingAiChat />
     </div>
   );
 };

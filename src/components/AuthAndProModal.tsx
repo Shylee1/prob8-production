@@ -13,7 +13,13 @@ interface AuthAndProModalProps {
   activeProcessor: PaymentProcessorId;
   promoCodes?: PromoCode[];
   onUpdateProfile: (patch: Partial<UserProfile>) => void;
-  onCheckoutPlan: (plan: 'pro' | 'vip_lifetime', isTrial?: boolean, promoCode?: string) => void;
+  onCheckoutPlan: (
+    plan: 'pro' | 'vip_lifetime',
+    isTrial?: boolean,
+    promoCode?: string,
+    billingInterval?: 'monthly' | 'annual',
+    redeemFreeMonth?: boolean
+  ) => void;
   onOpenSupport?: () => void;
   onSignOut: () => void;
   onClose: () => void;
@@ -44,6 +50,37 @@ export const AuthAndProModal: React.FC<AuthAndProModalProps> = ({
   const [promoInput, setPromoInput] = useState('');
   const [appliedPromoCode, setAppliedPromoCode] = useState<string | undefined>(undefined);
   const [promoFeedback, setPromoFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [billingInterval, setBillingInterval] = useState<'monthly' | 'annual'>('monthly');
+  const [livePricing, setLivePricing] = useState<{
+    proMonthlyUsd: number;
+    proAnnualUsd: number;
+    earlyAdopterRemaining: number;
+    earlyAdopterCap: number;
+    earlyAdopterActive: boolean;
+  }>({
+    proMonthlyUsd: 199,
+    proAnnualUsd: 1990,
+    earlyAdopterRemaining: 1000,
+    earlyAdopterCap: 1000,
+    earlyAdopterActive: true,
+  });
+
+  React.useEffect(() => {
+    fetch('/api/public/pricing', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.ok && typeof d.proMonthlyUsd === 'number') {
+          setLivePricing({
+            proMonthlyUsd: d.proMonthlyUsd,
+            proAnnualUsd: d.proAnnualUsd,
+            earlyAdopterRemaining: d.earlyAdopterRemaining,
+            earlyAdopterCap: d.earlyAdopterCap,
+            earlyAdopterActive: d.earlyAdopterActive,
+          });
+        }
+      })
+      .catch(() => null);
+  }, []);
 
   const processorMeta =
     PAYMENT_PROCESSORS.find((p) => p.id === activeProcessor) ?? PAYMENT_PROCESSORS[0];
@@ -51,22 +88,21 @@ export const AuthAndProModal: React.FC<AuthAndProModalProps> = ({
     ? validatePromoCode(appliedPromoCode, promoCodes)
     : null;
   const activeDiscountPct = appliedPromoCheck?.ok ? appliedPromoCheck.discountPct : 0;
-  const effectiveTrialDays = Math.max(
-    7,
-    appliedPromoCheck?.ok ? appliedPromoCheck.freeTrialDays : 7
-  );
-  const proTotals = calculateCheckoutTotals({
-    plan: 'pro',
-    processor: activeProcessor,
-    discountPct: activeDiscountPct,
-  });
-  const lifetimeTotals = calculateCheckoutTotals({
-    plan: 'vip_lifetime',
-    processor: activeProcessor,
-    discountPct: activeDiscountPct,
-  });
+  const lockedMonthlyRate =
+    profile.subscriptionTier === 'pro' && typeof profile.lockedPlanPrice === 'number' && profile.lockedPlanPrice > 0
+      ? profile.lockedPlanPrice
+      : livePricing.proMonthlyUsd;
+  const effectiveBase = billingInterval === 'annual' ? lockedMonthlyRate * 10 : lockedMonthlyRate;
+  const effectiveTotal = Number(Math.max(0, effectiveBase * (1 - activeDiscountPct / 100)).toFixed(2));
+  const bankedFreeMonths = Math.max(0, Math.floor(profile.bankedFreeMonths ?? 0));
 
   const handleApplyPromo = () => {
+    const clean = promoInput.trim().toUpperCase();
+    if (/(LIFETIME|LIFE_?TIME|VIP_?LIFE|FOREVER|PERMANENT_?PRO|FREE_?LIFE)/.test(clean)) {
+      setAppliedPromoCode(undefined);
+      setPromoFeedback({ ok: false, text: 'Lifetime promo codes do not exist.' });
+      return;
+    }
     const check = validatePromoCode(promoInput, promoCodes);
     if (!check.ok || !check.promo) {
       setAppliedPromoCode(undefined);
@@ -75,11 +111,9 @@ export const AuthAndProModal: React.FC<AuthAndProModalProps> = ({
     }
     setAppliedPromoCode(check.promo.code);
     setPromoInput(check.promo.code);
-    const trialPart =
-      check.freeTrialDays > 7 ? ` + ${check.freeTrialDays}-day extended trial` : '';
     setPromoFeedback({
       ok: true,
-      text: `${check.promo.code} applied: ${check.discountPct}% off${trialPart}.`,
+      text: `${check.promo.code} applied: ${check.discountPct}% off.`,
     });
   };
 
@@ -128,7 +162,11 @@ export const AuthAndProModal: React.FC<AuthAndProModalProps> = ({
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Current Plan:{' '}
               <span className="font-semibold uppercase text-[#0B6B56] dark:text-[#8DF4D6]">
-                {formatTierLabel(profile?.subscriptionTier ?? 'free')}
+                {profile?.subscriptionTier === 'vip_lifetime'
+                  ? 'VIP Lifetime (Admin Comp)'
+                  : profile?.subscriptionTier === 'pro'
+                    ? `Prob8 Pro ($${lockedMonthlyRate}/mo locked)`
+                    : 'Free Tier ($0/mo · 10/county)'}
               </span>{' '}
               · Processor: {processorMeta.name}
             </p>
@@ -151,17 +189,23 @@ export const AuthAndProModal: React.FC<AuthAndProModalProps> = ({
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {/* Pro & Lifetime Plan Comparison */}
+            {/* Pro Plan Card (Zero Public Lifetime) */}
             <div className="rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-slate-900 p-5 text-white space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-display text-base font-bold">
                   <Sparkles className="h-4 w-4 text-[#8DF4D6]" />
-                  Prob8 Pro &amp; Lifetime
+                  {livePricing.earlyAdopterActive ? 'Prob8 Pro (Early Adopter)' : 'Prob8 Pro'}
                 </span>
                 <span className="font-mono text-xs font-bold text-[#8DF4D6]">
-                  $79/mo or $699 Life
+                  ${livePricing.proMonthlyUsd}/mo
                 </span>
               </div>
+
+              <p className="text-[11px] text-slate-300">
+                {livePricing.earlyAdopterActive
+                  ? `${livePricing.earlyAdopterRemaining.toLocaleString()} / ${livePricing.earlyAdopterCap.toLocaleString()} Early Adopter slots left before automatic flip to $299/mo.`
+                  : 'Standard Pro rate active ($299/mo). Existing active locks stay grandfathered.'}
+              </p>
 
               <ul className="space-y-2 text-xs text-slate-200">
                 {PRO_CAPABILITIES.map((cap) => (
@@ -174,111 +218,122 @@ export const AuthAndProModal: React.FC<AuthAndProModalProps> = ({
 
               <div className="pt-2 space-y-2.5">
                 {profile.subscriptionTier !== 'vip_lifetime' && (
-                  <div className="rounded-xl border border-white/15 bg-white/5 p-2.5 space-y-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <Tag className="h-3.5 w-3.5 text-[#8DF4D6] shrink-0" />
-                      <input
-                        type="text"
-                        aria-label="Promo code"
-                        value={promoInput}
-                        onChange={(e) => setPromoInput(e.target.value)}
-                        placeholder="Promo code (optional)"
-                        className="flex-1 min-w-0 h-8 rounded-lg border border-white/15 bg-slate-950/60 px-2.5 font-mono text-xs uppercase text-white placeholder:text-slate-400"
-                      />
-                      {appliedPromoCode ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAppliedPromoCode(undefined);
-                            setPromoInput('');
-                            setPromoFeedback(null);
-                          }}
-                          className="h-8 rounded-lg border border-white/20 px-2.5 text-[11px] font-semibold text-slate-200 hover:bg-white/10"
-                        >
-                          Clear
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleApplyPromo}
-                          className="h-8 rounded-lg bg-[#0B6B56] px-3 text-[11px] font-semibold text-white hover:bg-[#085443]"
-                        >
-                          Apply
-                        </button>
-                      )}
-                    </div>
-                    {promoFeedback && (
-                      <p
-                        className={`text-[11px] font-medium ${
-                          promoFeedback.ok ? 'text-[#8DF4D6]' : 'text-amber-300'
+                  <>
+                    <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/15 bg-white/5 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setBillingInterval('monthly')}
+                        className={`h-8 rounded-lg text-[11px] font-bold ${
+                          billingInterval === 'monthly' ? 'bg-[#0B6B56] text-white' : 'text-slate-300'
                         }`}
                       >
-                        {promoFeedback.text}
-                      </p>
-                    )}
-                  </div>
+                        Monthly (${lockedMonthlyRate}/mo)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBillingInterval('annual')}
+                        className={`h-8 rounded-lg text-[11px] font-bold ${
+                          billingInterval === 'annual' ? 'bg-[#0B6B56] text-white' : 'text-slate-300'
+                        }`}
+                      >
+                        Annual · 2 Mo Free (${lockedMonthlyRate * 10})
+                      </button>
+                    </div>
+
+                    <div className="rounded-xl border border-white/15 bg-white/5 p-2.5 space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <Tag className="h-3.5 w-3.5 text-[#8DF4D6] shrink-0" />
+                        <input
+                          type="text"
+                          aria-label="Promo code"
+                          value={promoInput}
+                          onChange={(e) => setPromoInput(e.target.value)}
+                          placeholder="Optional campaign promo code"
+                          className="flex-1 min-w-0 h-8 rounded-lg border border-white/15 bg-slate-950/60 px-2.5 font-mono text-xs uppercase text-white placeholder:text-slate-400"
+                        />
+                        {appliedPromoCode ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAppliedPromoCode(undefined);
+                              setPromoInput('');
+                              setPromoFeedback(null);
+                            }}
+                            className="h-8 rounded-lg border border-white/20 px-2.5 text-[11px] font-semibold text-slate-200 hover:bg-white/10"
+                          >
+                            Clear
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleApplyPromo}
+                            className="h-8 rounded-lg bg-[#0B6B56] px-3 text-[11px] font-semibold text-white hover:bg-[#085443]"
+                          >
+                            Apply
+                          </button>
+                        )}
+                      </div>
+                      {promoFeedback && (
+                        <p
+                          className={`text-[11px] font-medium ${
+                            promoFeedback.ok ? 'text-[#8DF4D6]' : 'text-amber-300'
+                          }`}
+                        >
+                          {promoFeedback.text}
+                        </p>
+                      )}
+                    </div>
+                  </>
                 )}
 
                 {profile.subscriptionTier === 'vip_lifetime' ? (
                   <p className="w-full text-center text-xs font-semibold text-[#8DF4D6] py-2">
-                    Prob8 Lifetime Active ($0/mo Forever)
+                    Admin VIP Lifetime Active ($0/mo Comp)
                   </p>
                 ) : (
                   <>
-                    <div className="flex flex-wrap gap-2">
-                      {profile.subscriptionTier === 'free' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onCheckoutPlan('pro', true, appliedPromoCode);
-                            setStatusMessage(
-                              `${effectiveTrialDays}-Day Free Trial of Prob8 Pro activated across all 3,143 US counties.`
-                            );
-                          }}
-                          className="flex-1 h-10 rounded-xl bg-[#0B6B56] px-3 text-xs font-semibold text-white hover:bg-[#085443]"
-                        >
-                          {effectiveTrialDays}-Day Free Trial
-                        </button>
-                      )}
-                      {profile.subscriptionTier === 'free' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onCheckoutPlan('pro', false, appliedPromoCode);
-                            setStatusMessage(
-                              `Prob8 Pro ($${proTotals.grossUsd}/mo) activated via ${processorMeta.name}.`
-                            );
-                          }}
-                          className="flex-1 h-10 rounded-xl border border-white/25 px-3 text-xs font-semibold text-white hover:bg-white/10"
-                        >
-                          Pro (${proTotals.grossUsd}/mo)
-                        </button>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onCheckoutPlan('vip_lifetime', false, appliedPromoCode);
-                        setStatusMessage(
-                          `Prob8 Lifetime ($${lifetimeTotals.grossUsd} One-Time) unlocked permanently via ${processorMeta.name}.`
-                        );
-                      }}
-                      className="w-full h-10 rounded-xl bg-[#0B6B56] hover:bg-[#085443] dark:bg-[#4ECBA8] dark:hover:bg-[#8DF4D6] px-3 text-xs font-bold text-white dark:text-[#050911]"
-                    >
-                      Unlock Prob8 Lifetime (${lifetimeTotals.grossUsd} One-Time)
-                    </button>
-                    {profile.subscriptionTier === 'pro' && !profile.isAdmin && (
+                    {profile.subscriptionTier === 'free' && (
                       <button
                         type="button"
                         onClick={() => {
-                          onUpdateProfile({ subscriptionTier: 'free', trialEndsAt: undefined });
-                          setStatusMessage('Subscription paused. Switched cleanly to Free Tier ($0/mo).');
+                          onCheckoutPlan('pro', false, appliedPromoCode, billingInterval, false);
+                          setStatusMessage(
+                            `Prob8 Pro ($${effectiveTotal}/${billingInterval === 'annual' ? 'yr' : 'mo'}) activated via ${processorMeta.name}.`
+                          );
                         }}
-                        className="w-full h-9 rounded-xl border border-white/20 text-xs font-semibold text-white hover:bg-white/10"
+                        className="w-full h-10 rounded-xl bg-[#0B6B56] hover:bg-[#085443] px-3 text-xs font-bold text-white"
                       >
-                        Pause / Switch to Free Tier
+                        Activate Prob8 Pro (${effectiveTotal}/{billingInterval === 'annual' ? 'yr' : 'mo'})
                       </button>
                     )}
+
+                    {bankedFreeMonths > 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const resp = await fetch('/api/billing/subscription/action', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            credentials: 'include',
+                            body: JSON.stringify({ action: 'redeem_free_month' }),
+                          });
+                          const data = await resp.json().catch(() => ({}));
+                          if (resp.ok && data.ok) {
+                            onUpdateProfile({ bankedFreeMonths: data.user?.bankedFreeMonths ?? Math.max(0, bankedFreeMonths - 1) });
+                            setStatusMessage('1 Banked Free Month credit applied ($0 due next cycle).');
+                          } else {
+                            setStatusMessage(data.error || 'Could not redeem free month credit.');
+                          }
+                        }}
+                        className="w-full h-10 rounded-xl border border-[#4ECBA8]/40 bg-[#4ECBA8]/15 px-3 text-xs font-bold text-[#8DF4D6] hover:bg-[#4ECBA8]/25"
+                      >
+                        Redeem Free Month ({bankedFreeMonths} Available — $0 Next Cycle)
+                      </button>
+                    )}
+
+                    <p className="text-[10px] text-slate-400">
+                      Canceling and returning later forfeits a grandfathered $199/mo lock. Refer 3 paid members for 1 banked free month (redeem manually).
+                    </p>
                   </>
                 )}
               </div>

@@ -37,7 +37,7 @@ const DOC_SECTIONS: DocSection[] = [
     steps: [
       'Search any US State, County, City, or 5-digit ZIP Code in the Discover search bar or tap Near Me for instant GPS targeting.',
       'Urgency badges highlight filing windows: Filed <14 Days Ago (emerald), Prime Window 21-45 Days (amber), Motivated 90+ Days (rose), and Re-Entered Probate (indigo).',
-      'Free tier unlocks up to 10 dossiers per county across every county nationwide with zero credit card required, clearly displaying how many active filings remain locked. Prob8 Pro ($79/mo after 7-day trial, zero credit traps — unlimited Pro data), VIP Lifetime, and Founder Admin unlock 100% on both Map and List.',
+      'Free tier unlocks up to 10 dossiers per county across every county nationwide with zero credit card required, clearly displaying how many active filings remain locked. Prob8 Pro ($199/mo Early Adopter up to 1,000 paid members, then $299/mo automatically — unlimited Pro data, zero credit traps) and admin-comped VIP Lifetime unlock 100% on both Map and List.',
     ],
   },
   {
@@ -134,8 +134,8 @@ const DOC_SECTIONS: DocSection[] = [
   {
     id: 'affiliate-admin',
     category: 'Affiliate & Admin Deployment',
-    title: '30% + $150 Affiliate Pay Plan, Zero-Key Infra & Google Play Checklist',
-    body: 'Earn 30% recurring monthly ($23.70/mo) on Prob8 Pro ($79/mo) plus $150 flat on every $699 Prob8 Lifetime license, with 60-day attribution and $50 minimum monthly PayPal/ACH payouts.',
+    title: 'Tiered 25%–40% Affiliate Pay Plan, Zero-Key Infra & Google Play Checklist',
+    body: 'Earn tiered 25%–40% recurring monthly commissions on active Prob8 Pro ($199/$299/mo) referrals for Months 1–12 (decaying to 0% at Month 13+), plus repeatable $5,000 net-retained 250-account bonuses after NET-30 maturation and OSINT review. Zero public Lifetime sales or commissions.',
     steps: [
       'Register inside Become an Affiliate with your state of residence, payout method (PayPal/ACH), W-9/W-8BEN classification, FTC 16 CFR Part 255 certification, and electronic signature.',
       'Browser push alerts manage their own server keys automatically, while built-in County CSV import and County Probate Clerk Portal directories work out of the box with zero third-party API keys.',

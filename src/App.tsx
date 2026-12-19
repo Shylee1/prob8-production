@@ -110,8 +110,11 @@ import type {
   SupportTicketStatus,
   UserNotificationRecord,
 } from './types';
-import { findMatchingBuyBoxes, matchesBuyBoxFilters } from './utils/buyBoxMatcher';
-import { calculateMotivationScore } from './utils/motivationScore';
+import {
+  computeMotivationScoresBatchRemote,
+  filterByBuyBoxRemote,
+} from './services/engineClient';
+import type { MotivationScoreBreakdown } from './utils/motivationScore';
 import {
   AFFILIATE_LIFETIME_FLAT_USD,
   AFFILIATE_PRO_RECURRING_PCT,
@@ -128,10 +131,6 @@ import {
   filterPropertiesByViewport,
   type MapViewportBounds,
 } from './utils/viewportFilter';
-
-const AdminDashboardView = lazy(() =>
-  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
-);
 const AffiliatePortalView = lazy(() =>
   import('./components/AffiliatePortalView').then((m) => ({ default: m.AffiliatePortalView }))
 );
@@ -659,22 +658,95 @@ export default function App() {
     [workspace?.buyBoxes, activeBuyBoxFilterId]
   );
 
+  // Server-computed motivation scores & buy-box matches (§2.5 BFF engine isolation)
+  const [motivationScores, setMotivationScores] = useState<Record<string, MotivationScoreBreakdown>>({});
+  const [activeBuyBoxMatchedIds, setActiveBuyBoxMatchedIds] = useState<Set<string> | null>(null);
+  const [propertyMatchedBuyBoxes, setPropertyMatchedBuyBoxes] = useState<Record<string, string[]>>({});
+
+  useEffect(() => {
+    if (!activeUser || properties.length === 0) {
+      setMotivationScores({});
+      return;
+    }
+    let cancelled = false;
+    void computeMotivationScoresBatchRemote(properties)
+      .then((scores) => {
+        if (!cancelled) setMotivationScores(scores);
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUser, properties]);
+
+  useEffect(() => {
+    if (!activeUser || !activeBuyBoxFilter || properties.length === 0) {
+      setActiveBuyBoxMatchedIds(null);
+      return;
+    }
+    let cancelled = false;
+    void filterByBuyBoxRemote(properties, activeBuyBoxFilter.filters)
+      .then((ids) => {
+        if (!cancelled) setActiveBuyBoxMatchedIds(new Set(ids));
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUser, activeBuyBoxFilter, properties]);
+
+  useEffect(() => {
+    const buyBoxes = workspace?.buyBoxes ?? [];
+    if (!activeUser || buyBoxes.length === 0 || properties.length === 0) {
+      setPropertyMatchedBuyBoxes({});
+      return;
+    }
+    let cancelled = false;
+    void Promise.all(
+      buyBoxes.map(async (box) => ({
+        name: box.name,
+        ids: await filterByBuyBoxRemote(properties, box.filters).catch(() => [] as string[]),
+      }))
+    ).then((results) => {
+      if (cancelled) return;
+      const map: Record<string, string[]> = {};
+      for (const { name, ids } of results) {
+        for (const id of ids) {
+          if (!map[id]) map[id] = [];
+          map[id].push(name);
+        }
+      }
+      setPropertyMatchedBuyBoxes(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUser, workspace?.buyBoxes, properties]);
+
   const filteredProperties = useMemo(() => {
     const filtered = properties.filter((p) => {
       if (minEquityFilter > 0 && p.equityPct < minEquityFilter) return false;
       if (distressFilter === 'tax_delinquent' && !p.taxDelinquent) return false;
       if (distressFilter === 'vacant' && !p.isVacant) return false;
       if (distressFilter === 'pre_fc' && !p.preForeclosureOverlap) return false;
-      if (activeBuyBoxFilter && !matchesBuyBoxFilters(p, activeBuyBoxFilter.filters)) return false;
+      if (activeBuyBoxFilter && activeBuyBoxMatchedIds && !activeBuyBoxMatchedIds.has(p.id)) return false;
       return true;
     });
     return [...filtered].sort((a, b) => {
       if (sortBy === 'equity') return b.equityPct - a.equityPct;
       if (sortBy === 'newest') return Date.parse(b.filingDate) - Date.parse(a.filingDate);
       if (sortBy === 'lowest_ask') return a.probatePrice - b.probatePrice;
-      return calculateMotivationScore(b).score - calculateMotivationScore(a).score;
+      return (motivationScores[b.id]?.score ?? 0) - (motivationScores[a.id]?.score ?? 0);
     });
-  }, [properties, minEquityFilter, distressFilter, activeBuyBoxFilter, sortBy]);
+  }, [
+    properties,
+    minEquityFilter,
+    distressFilter,
+    activeBuyBoxFilter,
+    activeBuyBoxMatchedIds,
+    sortBy,
+    motivationScores,
+  ]);
 
   const viewportFilteredProperties = useMemo(
     () => filterPropertiesByViewport(filteredProperties, viewportBounds),
@@ -754,7 +826,13 @@ export default function App() {
         setMarketResearchPropertyId(propertyId);
         setActiveView('market_research');
       },
-      navigate: (view: AppView) => setActiveView(view),
+      navigate: (view: AppView) => {
+        if (view === 'admin') {
+          window.location.assign('/internal-admin');
+          return;
+        }
+        setActiveView(view);
+      },
     };
   }, [
     activeUser,
@@ -812,7 +890,11 @@ export default function App() {
         setActiveUser((u) => (u ? { ...u, subscriptionTier: tier } : u));
         setWorkspace((w) => (w ? { ...w, profile: { ...w.profile, subscriptionTier: tier } } : w));
       }
-      void updateUserTierRemote(userId, tier);
+      void apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/tier`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tier }),
+      }).catch(() => updateUserTierRemote(userId, tier));
     },
     [activeUser, registeredUsers]
   );
@@ -1457,7 +1539,13 @@ export default function App() {
     }
   };
 
-  const handleCheckoutPlan = (plan: 'pro' | 'vip_lifetime', isTrial?: boolean, promoCodeInput?: string) => {
+  const handleCheckoutPlan = (
+    plan: 'pro' | 'vip_lifetime',
+    isTrial?: boolean,
+    promoCodeInput?: string,
+    billingInterval: 'monthly' | 'annual' = 'monthly',
+    redeemFreeMonth = false
+  ) => {
     const processor = paymentSettings.activeProcessor;
     const promoCheck = promoCodeInput?.trim()
       ? validatePromoCode(promoCodeInput, promoCodes)
@@ -1465,63 +1553,6 @@ export default function App() {
     const appliedPromo = promoCheck.ok ? promoCheck.promo : undefined;
     const discountPct = appliedPromo ? promoCheck.discountPct : 0;
     const totals = calculateCheckoutTotals({ plan, processor, discountPct, isTrial });
-    const trialDays = isTrial ? Math.max(7, appliedPromo?.freeTrialDays ?? 7) : 0;
-    const trialEndsAt = isTrial ? new Date(Date.now() + trialDays * 86400000).toISOString() : undefined;
-    handleUpdateProfile({ subscriptionTier: plan, trialEndsAt });
-
-    if (appliedPromo) {
-      setPromoCodes((prev) => {
-        const next = prev.map((pc) =>
-          pc.id === appliedPromo.id ? { ...pc, timesUsed: pc.timesUsed + 1 } : pc
-        );
-        savePromoCodes(next);
-        return next;
-      });
-    }
-
-    const txn: LedgerTransaction = {
-      id: createId('txn'),
-      date: new Date().toISOString(),
-      userId: activeUser.id,
-      userEmail: activeUser.email,
-      plan: plan === 'vip_lifetime' ? 'Prob8 Lifetime ($699)' : 'Prob8 Pro ($79/mo)',
-      processor,
-      promoCode: appliedPromo?.code,
-      grossUsd: totals.grossUsd,
-      feeUsd: totals.feeUsd,
-      netUsd: totals.netUsd,
-      status: isTrial ? 'trial' : 'paid',
-      affiliateCode: workspace.profile.referredBy,
-    };
-    setLedgerTransactions((prev) => {
-      const next = [txn, ...prev];
-      saveLedgerTransactions(next);
-      return next;
-    });
-
-    if (!isTrial && workspace.profile.referredBy) {
-      const refCode = workspace.profile.referredBy;
-      setAffiliates((prev) => {
-        const next = prev.map((aff) => {
-          if (aff.referralCode !== refCode) return aff;
-          const commissionAdd =
-            plan === 'vip_lifetime'
-              ? AFFILIATE_LIFETIME_FLAT_USD
-              : Number((PRO_MONTHLY_USD * (AFFILIATE_PRO_RECURRING_PCT / 100)).toFixed(2));
-          return {
-            ...aff,
-            activeProConversions:
-              plan === 'pro' ? aff.activeProConversions + 1 : aff.activeProConversions,
-            lifetimeConversions:
-              plan === 'vip_lifetime' ? aff.lifetimeConversions + 1 : aff.lifetimeConversions,
-            commissionsOwedUsd: Number((aff.commissionsOwedUsd + commissionAdd).toFixed(2)),
-            monthlyPayoutUsd: Number((aff.monthlyPayoutUsd + commissionAdd).toFixed(2)),
-          };
-        });
-        saveAffiliates(next);
-        return next;
-      });
-    }
 
     void apiFetch('/api/checkout/process', {
       method: 'POST',
@@ -1529,16 +1560,65 @@ export default function App() {
       body: JSON.stringify({
         processor,
         plan,
+        billingInterval,
         userEmail: activeUser.email,
         promoCode: appliedPromo?.code,
-        grossUsd: totals.grossUsd,
-        isTrial,
+        redeemFreeMonth,
         affiliateCode: workspace.profile.referredBy,
       }),
-    }).catch(() => null);
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.ok && data.user) {
+          handleUpdateProfile({
+            subscriptionTier: data.user.subscriptionTier,
+            billingStatus: data.user.billingStatus,
+            lockedPlanPrice: data.user.lockedPlanPrice,
+            bankedFreeMonths: data.user.bankedFreeMonths,
+            cohortTag: data.user.cohortTag,
+          });
+          if (appliedPromo) {
+            setPromoCodes((prev) => {
+              const next = prev.map((pc) =>
+                pc.id === appliedPromo.id ? { ...pc, timesUsed: pc.timesUsed + 1 } : pc
+              );
+              savePromoCodes(next);
+              return next;
+            });
+          }
+          const txn: LedgerTransaction = {
+            id: data.transactionId || createId('txn'),
+            date: data.processedAt || new Date().toISOString(),
+            userId: activeUser.id,
+            userEmail: activeUser.email,
+            plan:
+              plan === 'vip_lifetime'
+                ? 'Admin VIP Lifetime Comp ($0)'
+                : `Prob8 Pro ($${data.lockedPlanPrice ?? 199}/mo)`,
+            processor,
+            promoCode: appliedPromo?.code,
+            grossUsd: typeof data.grossUsd === 'number' ? data.grossUsd : totals.grossUsd,
+            feeUsd: totals.feeUsd,
+            netUsd: totals.netUsd,
+            status: 'paid',
+            affiliateCode: workspace.profile.referredBy,
+            cohortTag: data.cohortTag,
+          };
+          setLedgerTransactions((prev) => {
+            const next = [txn, ...prev];
+            saveLedgerTransactions(next);
+            return next;
+          });
+        }
+      })
+      .catch(() => null);
   };
 
   const handleNavigateView = (view: AppView) => {
+    if (view === 'admin') {
+      window.location.assign('/internal-admin');
+      return;
+    }
     setShowAccountModal(false);
     setDossierPropertyId(null);
     setActiveView(view);
@@ -2673,7 +2753,7 @@ export default function App() {
                   ) : (
                     <>
                       {gatedResults.unlocked.map((prop) => {
-                        const matched = findMatchingBuyBoxes(prop, workspace.buyBoxes).map((b) => b.name);
+                        const matched = propertyMatchedBuyBoxes[prop.id] ?? [];
                         return (
                           <PropertyCard
                             key={prop.id}
@@ -2681,6 +2761,7 @@ export default function App() {
                             isSelected={dossierProperty?.id === prop.id}
                             isSaved={savedPropertyIds.has(prop.id)}
                             matchedBuyBoxNames={matched}
+                            motivation={motivationScores[prop.id]}
                             onOpenDossier={(p) => setDossierPropertyId(p.id)}
                             onOpenMarketResearch={(p) => {
                               setMarketResearchPropertyId(p.id);
@@ -2709,7 +2790,7 @@ export default function App() {
                         </button>
                       )}
 
-                      {/* Smart $79/mo Freemium Result Gating Banner */}
+                      {/* Smart Pro Early Adopter Freemium Result Gating Banner */}
                       {gatedResults.isGated && (
                         <div
                           role="region"
@@ -2734,25 +2815,18 @@ export default function App() {
                                   ).toLocaleString()}{' '}
                                   additional leads locked in {activeMarketLabel}.
                                 </span>{' '}
-                                Start your 7-Day Free Trial or upgrade to Prob8 Pro ($79/mo) to unlock 100% of all 3,143 US counties on both Map &amp; List, AI underwriting briefs, and instant Skip Tracing.
+                                Upgrade to Prob8 Pro ($199/mo Early Adopter up to 1,000 paid members, then $299/mo) to unlock 100% of all 3,143 US counties on both Map &amp; List, unlimited underwriting briefs, and on-demand Skip Tracing.
                               </p>
                             </div>
                           </div>
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
-                              onClick={() => handleCheckoutPlan('pro', true)}
-                              className="flex-1 h-10 rounded-xl bg-[#4ECBA8] px-4 text-xs font-bold text-[#050911] hover:bg-[#8DF4D6] whitespace-nowrap"
-                            >
-                              Start 7-Day Free Trial
-                            </button>
-                            <button
-                              type="button"
                               onClick={() => setShowAccountModal(true)}
-                              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#172A46] bg-[#0E1B2E] px-4 text-xs font-semibold text-white hover:border-[#4ECBA8] whitespace-nowrap"
+                              className="inline-flex flex-1 h-10 items-center justify-center gap-1.5 rounded-xl bg-[#4ECBA8] px-4 text-xs font-bold text-[#050911] hover:bg-[#8DF4D6] whitespace-nowrap"
                             >
-                              <Sparkles className="h-3.5 w-3.5 text-[#8DF4D6]" />
-                              Prob8 Pro ($79/mo)
+                              <Sparkles className="h-3.5 w-3.5" />
+                              Unlock All Counties — Prob8 Pro
                             </button>
                           </div>
                         </div>
@@ -2948,38 +3022,18 @@ export default function App() {
           )}
 
           {activeView === 'admin' && isExclusiveAdmin && (
-            <ErrorBoundary fallbackTitle="Admin Command Center Error">
-              <Suspense fallback={<ViewLoadingFallback />}>
-                <AdminDashboardView
-                  adminEmail={workspace.profile.email}
-                  users={registeredUsers}
-                  promoCodes={promoCodes}
-                  affiliates={affiliates}
-                  stagedBatches={stagedBatches}
-                  integrationRequests={integrationRequests}
-                  customIntegrations={customIntegrations}
-                  paymentSettings={paymentSettings}
-                  ledgerTransactions={ledgerTransactions}
-                  supportTickets={supportTickets}
-                  onChangeUserTier={handleChangeUserTier}
-                  onToggleUserStatus={handleToggleUserStatus}
-                  onTriggerPasswordReset={handleTriggerPasswordReset}
-                  onCreatePromoCode={handleCreatePromoCode}
-                  onTogglePromoActive={handleTogglePromoActive}
-                  onMarkAffiliatePaid={handleMarkAffiliatePaid}
-                  onGenerateStagedAffiliateBatch={handleGenerateStagedAffiliateBatch}
-                  onApproveStagedAffiliateBatch={handleApproveStagedAffiliateBatch}
-                  onUpdateIntegrationRequestStatus={handleUpdateIntegrationRequestStatus}
-                  onAddCustomIntegration={handleAddCustomIntegration}
-                  onToggleCustomIntegration={handleToggleCustomIntegration}
-                  onUpdateCustomIntegrationStatus={handleUpdateCustomIntegrationStatus}
-                  onDeleteCustomIntegration={handleDeleteCustomIntegration}
-                  onSavePaymentSettings={handleSavePaymentSettings}
-                  onUpdateSupportTicket={handleUpdateSupportTicket}
-                  onIssueRefund={handleIssueRefund}
-                />
-              </Suspense>
-            </ErrorBoundary>
+            <div className="mx-auto max-w-lg px-6 py-16 text-center space-y-3">
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Opening Isolated Admin Command Center...
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                The Admin Console runs on a separate, founder-only bundle at{' '}
+                <a href="/internal-admin" className="font-semibold text-[#0B6B56] dark:text-[#8DF4D6] underline">
+                  /internal-admin
+                </a>
+                .
+              </p>
+            </div>
           )}
 
           {activeView === 'legal' && (

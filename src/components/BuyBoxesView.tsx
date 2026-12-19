@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bell,
   Compass,
@@ -14,7 +14,7 @@ import {
   type PropertyRecord,
   type PropertyType,
 } from '../types';
-import { matchesBuyBoxFilters } from '../utils/buyBoxMatcher';
+import { filterByBuyBoxRemote } from '../services/engineClient';
 import { formatCurrency } from '../utils/formatters';
 
 interface BuyBoxesViewProps {
@@ -55,6 +55,27 @@ export const BuyBoxesView: React.FC<BuyBoxesViewProps> = ({
 }) => {
   const [showBuilder, setShowBuilder] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
+  const [matchCountsByBox, setMatchCountsByBox] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    let active = true;
+    if (buyBoxes.length === 0 || knownProperties.length === 0) {
+      setMatchCountsByBox({});
+      return;
+    }
+    void Promise.all(
+      buyBoxes.map(async (box) => {
+        const ids = await filterByBuyBoxRemote(knownProperties, box.filters).catch(() => []);
+        return [box.id, ids.length] as const;
+      })
+    ).then((entries) => {
+      if (!active) return;
+      setMatchCountsByBox(Object.fromEntries(entries));
+    });
+    return () => {
+      active = false;
+    };
+  }, [buyBoxes, knownProperties]);
 
   const [name, setName] = useState('');
   const [isActive, setIsActive] = useState(true);
@@ -250,9 +271,7 @@ export const BuyBoxesView: React.FC<BuyBoxesViewProps> = ({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {buyBoxes.map((box) => {
-            const matchesCount = knownProperties.filter((p) =>
-              matchesBuyBoxFilters(p, box.filters)
-            ).length;
+            const matchesCount = matchCountsByBox[box.id] ?? 0;
             const marketSummary =
               [
                 box.filters.states.join(', '),

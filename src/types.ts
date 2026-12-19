@@ -122,6 +122,15 @@ export interface UserProfile {
   mfaEnabled?: boolean;
   partnerHandle?: string;
   subscriptionTier: SubscriptionTier;
+  billingStatus?: 'active' | 'past_due' | 'paused' | 'cancelled';
+  billingInterval?: 'monthly' | 'annual';
+  bankedFreeMonths?: number;
+  paidReferralsCount?: number;
+  dunningAttempts?: number;
+  dunningNextRetryAt?: string;
+  pausedUntil?: string;
+  cancelledAt?: string;
+  cancelReason?: string;
   paymentProvider?: PaymentProcessorId | 'admin_grant' | 'none';
   externalCustomerId?: string;
   externalSubscriptionId?: string;
@@ -152,6 +161,15 @@ export interface RegisteredUserRecord {
   partnerHandle?: string;
   signedUpAt: string;
   subscriptionTier: SubscriptionTier;
+  billingStatus?: 'active' | 'past_due' | 'paused' | 'cancelled';
+  billingInterval?: 'monthly' | 'annual';
+  bankedFreeMonths?: number;
+  paidReferralsCount?: number;
+  dunningAttempts?: number;
+  dunningNextRetryAt?: string;
+  pausedUntil?: string;
+  cancelledAt?: string;
+  cancelReason?: string;
   paymentProvider?: PaymentProcessorId | 'admin_grant' | 'none';
   externalCustomerId?: string;
   externalSubscriptionId?: string;
@@ -374,6 +392,13 @@ export interface StagedAffiliateBatchItem {
   taxFormReady: boolean;
   conversions: number;
   amountUsd: number;
+  halted?: boolean;
+  haltReason?: string;
+  releasedAt?: string;
+  matured?: boolean;
+  anomalyFlags?: string[];
+  isBonus?: boolean;
+  bonusNote?: string;
 }
 
 export interface StagedAffiliateBatch {
@@ -384,6 +409,13 @@ export interface StagedAffiliateBatch {
   approvedAt?: string;
   totalUsd: number;
   items: StagedAffiliateBatchItem[];
+  halted?: boolean;
+  haltReason?: string;
+  cadence?: 'biweekly' | 'monthly';
+  reviewWindowHours?: number;
+  reviewEndsAt?: string;
+  anomalyFlags?: string[];
+  lastAnomalyScanAt?: string;
 }
 
 export interface IntegrationRequest {

@@ -723,6 +723,22 @@ export class Prob8PersistenceStore {
               cohortTag: row.cohort_tag ? String(row.cohort_tag) : 'organic',
               lockedPlanPrice: row.locked_plan_price != null ? Number(row.locked_plan_price) : existing?.lockedPlanPrice,
               referredByAffiliateId: row.referred_by_affiliate_id ? String(row.referred_by_affiliate_id) : undefined,
+              billingStatus:
+                (row.billing_status as RegisteredUserRecord['billingStatus']) || existing?.billingStatus || 'active',
+              billingInterval:
+                row.billing_interval === 'annual' ? 'annual' : existing?.billingInterval || 'monthly',
+              bankedFreeMonths:
+                row.banked_free_months != null ? Number(row.banked_free_months) : existing?.bankedFreeMonths ?? 0,
+              paidReferralsCount:
+                row.paid_referrals_count != null ? Number(row.paid_referrals_count) : existing?.paidReferralsCount ?? 0,
+              dunningAttempts:
+                row.dunning_attempts != null ? Number(row.dunning_attempts) : existing?.dunningAttempts ?? 0,
+              dunningNextRetryAt: row.dunning_next_retry_at
+                ? String(row.dunning_next_retry_at)
+                : existing?.dunningNextRetryAt,
+              pausedUntil: row.paused_until ? String(row.paused_until) : existing?.pausedUntil,
+              cancelledAt: row.cancelled_at ? String(row.cancelled_at) : existing?.cancelledAt,
+              cancelReason: row.cancel_reason ? String(row.cancel_reason) : existing?.cancelReason,
             });
           }
           return Array.from(byEmail.values());
@@ -759,6 +775,8 @@ export class Prob8PersistenceStore {
       await queryPg(
         `INSERT INTO public.profiles (
            id, email, full_name, partner_handle, password_hash, subscription_tier,
+           billing_status, billing_interval, banked_free_months, paid_referrals_count,
+           dunning_attempts, dunning_next_retry_at, paused_until, cancelled_at, cancel_reason,
            is_admin, force_password_change, home_state, accepted_state_terms_at,
            mfa_enabled, status, payment_provider, external_customer_id,
            external_subscription_id, acquisition_source, cohort_tag,
@@ -766,15 +784,26 @@ export class Prob8PersistenceStore {
          ) VALUES (
            $1, $2, $3, $4, NULLIF($5, ''), $6,
            $7, $8, $9, $10,
-           $11, $12, $13, $14,
-           $15, $16, $17,
-           $18, $19
+           $11, $12, $13, $14, $15,
+           $16, $17, $18, $19,
+           $20, $21, $22, $23,
+           $24, $25, $26,
+           $27, $28
          )
          ON CONFLICT (email) DO UPDATE SET
            full_name = EXCLUDED.full_name,
            partner_handle = COALESCE(EXCLUDED.partner_handle, public.profiles.partner_handle),
            password_hash = COALESCE(EXCLUDED.password_hash, public.profiles.password_hash),
            subscription_tier = EXCLUDED.subscription_tier,
+           billing_status = EXCLUDED.billing_status,
+           billing_interval = EXCLUDED.billing_interval,
+           banked_free_months = EXCLUDED.banked_free_months,
+           paid_referrals_count = EXCLUDED.paid_referrals_count,
+           dunning_attempts = EXCLUDED.dunning_attempts,
+           dunning_next_retry_at = EXCLUDED.dunning_next_retry_at,
+           paused_until = EXCLUDED.paused_until,
+           cancelled_at = EXCLUDED.cancelled_at,
+           cancel_reason = EXCLUDED.cancel_reason,
            is_admin = EXCLUDED.is_admin,
            force_password_change = EXCLUDED.force_password_change,
            home_state = COALESCE(EXCLUDED.home_state, public.profiles.home_state),
@@ -786,7 +815,7 @@ export class Prob8PersistenceStore {
            external_subscription_id = COALESCE(EXCLUDED.external_subscription_id, public.profiles.external_subscription_id),
            acquisition_source = EXCLUDED.acquisition_source,
            cohort_tag = EXCLUDED.cohort_tag,
-           locked_plan_price = COALESCE(EXCLUDED.locked_plan_price, public.profiles.locked_plan_price),
+           locked_plan_price = EXCLUDED.locked_plan_price,
            referred_by_affiliate_id = COALESCE(EXCLUDED.referred_by_affiliate_id, public.profiles.referred_by_affiliate_id),
            updated_at = NOW()`,
         [
@@ -796,6 +825,15 @@ export class Prob8PersistenceStore {
           normalized.partnerHandle || null,
           normalized.passwordHashOrPlain || '',
           normalized.subscriptionTier,
+          normalized.billingStatus || 'active',
+          normalized.billingInterval === 'annual' ? 'annual' : 'monthly',
+          Math.max(0, Math.floor(normalized.bankedFreeMonths ?? 0)),
+          Math.max(0, Math.floor(normalized.paidReferralsCount ?? 0)),
+          Math.max(0, Math.floor(normalized.dunningAttempts ?? 0)),
+          normalized.dunningNextRetryAt || null,
+          normalized.pausedUntil || null,
+          normalized.cancelledAt || null,
+          normalized.cancelReason || null,
           Boolean(normalized.isAdmin || email === FOUNDER_ADMIN_EMAIL),
           Boolean(normalized.forcePasswordChange),
           normalized.homeState || null,
@@ -2207,6 +2245,30 @@ export class Prob8PersistenceStore {
     }
   }
 
+  async getSearchTelemetrySummary(): Promise<{ dailySearches: number; totalSearches: number }> {
+    const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+    if (isPostgresConfigured()) {
+      const res = await queryPg<{ daily_cnt: string; total_cnt: string }>(
+        `SELECT
+           COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')::text AS daily_cnt,
+           COUNT(*)::text AS total_cnt
+         FROM public.telemetry_search_events`
+      ).catch(() => null);
+      if (res && res.rows[0]) {
+        return {
+          dailySearches: Number(res.rows[0].daily_cnt || 0),
+          totalSearches: Number(res.rows[0].total_cnt || 0),
+        };
+      }
+    }
+    const events = this.data.telemetrySearchEvents || [];
+    const dailySearches = events.filter((e) => {
+      const ts = Date.parse(e.createdAt);
+      return Number.isFinite(ts) && ts >= cutoffMs;
+    }).length;
+    return { dailySearches, totalSearches: events.length };
+  }
+
   async saveAgentApiKey(rec: AgentApiKeyRecord & { keyHash: string; userEmail?: string }): Promise<void> {
     this.data.agentApiKeys = [rec, ...this.data.agentApiKeys.filter((k) => k.id !== rec.id)];
     if (isPostgresConfigured()) {
@@ -2293,6 +2355,113 @@ export class Prob8PersistenceStore {
     }
   }
 
+  async hasProcessedWebhook(paymentProvider: string, transactionId: string): Promise<boolean> {
+    if (!transactionId) return false;
+    if (isPostgresConfigured()) {
+      const res = await queryPg<{ id: string }>(
+        'SELECT id FROM public.webhook_events WHERE payment_provider = $1 AND transaction_id = $2 LIMIT 1',
+        [paymentProvider, transactionId]
+      ).catch(() => null);
+      if (res && res.rows.length > 0) return true;
+    }
+    return this.data.webhookEvents.some(
+      (evt) => evt.paymentProvider === paymentProvider && evt.transactionId === transactionId
+    );
+  }
+
+  async getCommissionLedger(): Promise<AffiliateCommissionLedgerEntry[]> {
+    if (isPostgresConfigured()) {
+      const res = await queryPg<Record<string, unknown>>(
+        'SELECT * FROM public.affiliate_commission_ledger ORDER BY created_at DESC LIMIT 500'
+      ).catch(() => null);
+      if (res && res.rows.length > 0) {
+        return res.rows.map((r) => ({
+          id: String(r.id),
+          affiliateId: String(r.affiliate_id),
+          affiliateCode: String(r.affiliate_code),
+          referredUserId: String(r.referred_user_id),
+          paymentProvider: String(r.payment_provider) as AffiliateCommissionLedgerEntry['paymentProvider'],
+          externalTransactionId: String(r.external_transaction_id),
+          cohortTag: String(r.cohort_tag || 'organic'),
+          billingCycleNumber: Number(r.billing_cycle_number || 1),
+          grossUsd: Number(r.gross_usd || 0),
+          commissionRatePct: Number(r.commission_rate_pct || 0),
+          commissionUsd: Number(r.commission_usd || 0),
+          commissionStatus: String(r.commission_status || 'pending') as AffiliateCommissionLedgerEntry['commissionStatus'],
+          maturedAt: String(r.matured_at),
+          createdAt: String(r.created_at),
+        }));
+      }
+    }
+    return this.data.affiliateCommissionLedger;
+  }
+
+  async updateCommissionStatus(
+    id: string,
+    nextStatus: AffiliateCommissionLedgerEntry['commissionStatus']
+  ): Promise<AffiliateCommissionLedgerEntry | null> {
+    const idx = this.data.affiliateCommissionLedger.findIndex(
+      (c) => c.id === id || toDeterministicUuid(c.id) === id
+    );
+    let updated: AffiliateCommissionLedgerEntry | null = null;
+    if (idx >= 0) {
+      this.data.affiliateCommissionLedger[idx] = {
+        ...this.data.affiliateCommissionLedger[idx],
+        commissionStatus: nextStatus,
+      };
+      updated = this.data.affiliateCommissionLedger[idx];
+    }
+    if (isPostgresConfigured()) {
+      const res = await queryPg<Record<string, unknown>>(
+        `UPDATE public.affiliate_commission_ledger
+         SET commission_status = $2, updated_at = NOW()
+         WHERE id = $1::uuid
+         RETURNING *`,
+        [toDeterministicUuid(id), nextStatus]
+      ).catch(() => null);
+      if (res && res.rows[0] && !updated) {
+        const r = res.rows[0];
+        updated = {
+          id: String(r.id),
+          affiliateId: String(r.affiliate_id),
+          affiliateCode: String(r.affiliate_code),
+          referredUserId: String(r.referred_user_id),
+          paymentProvider: String(r.payment_provider) as AffiliateCommissionLedgerEntry['paymentProvider'],
+          externalTransactionId: String(r.external_transaction_id),
+          cohortTag: String(r.cohort_tag || 'organic'),
+          billingCycleNumber: Number(r.billing_cycle_number || 1),
+          grossUsd: Number(r.gross_usd || 0),
+          commissionRatePct: Number(r.commission_rate_pct || 0),
+          commissionUsd: Number(r.commission_usd || 0),
+          commissionStatus: String(r.commission_status || nextStatus) as AffiliateCommissionLedgerEntry['commissionStatus'],
+          maturedAt: String(r.matured_at),
+          createdAt: String(r.created_at),
+        };
+      }
+    }
+    return updated;
+  }
+
+  async reverseCommissionByExternalTxn(paymentProvider: string, transactionId: string): Promise<number> {
+    let count = 0;
+    for (const c of this.data.affiliateCommissionLedger) {
+      if (c.paymentProvider === paymentProvider && c.externalTransactionId === transactionId && c.commissionStatus !== 'reversed') {
+        c.commissionStatus = 'reversed';
+        count++;
+      }
+    }
+    if (isPostgresConfigured()) {
+      const res = await queryPg(
+        `UPDATE public.affiliate_commission_ledger
+         SET commission_status = 'reversed', updated_at = NOW()
+         WHERE payment_provider = $1 AND external_transaction_id = $2 AND commission_status <> 'reversed'`,
+        [paymentProvider, transactionId]
+      ).catch(() => null);
+      if (res?.rowCount) count = Math.max(count, res.rowCount);
+    }
+    return count;
+  }
+
   async recordBillingInvoiceWebhookAndEmail(params: {
     invoice?: { invoiceNumber: string; userEmail: string; planLabel: string; cohortTag: string; lockedPlanPrice: number; totalUsd: number; stateCode?: string; status: string };
     webhook?: WebhookEventRecord;
@@ -2365,6 +2534,63 @@ export class Prob8PersistenceStore {
     }
   }
 
+  async getBillingInvoicesForEmail(email: string, includeAll = false) {
+    const clean = email.toLowerCase();
+    if (isPostgresConfigured()) {
+      const res = includeAll
+        ? await queryPg<Record<string, unknown>>(
+            'SELECT * FROM public.billing_invoices ORDER BY issued_at DESC LIMIT 200'
+          ).catch(() => null)
+        : await queryPg<Record<string, unknown>>(
+            'SELECT * FROM public.billing_invoices WHERE LOWER(user_email) = $1 ORDER BY issued_at DESC LIMIT 100',
+            [clean]
+          ).catch(() => null);
+      if (res && res.rows.length > 0) {
+        return res.rows.map((r) => ({
+          id: String(r.id),
+          invoiceNumber: String(r.invoice_number),
+          userEmail: String(r.user_email),
+          planLabel: String(r.plan_label),
+          cohortTag: String(r.cohort_tag || 'organic'),
+          lockedPlanPrice: Number(r.locked_plan_price || 0),
+          totalUsd: Number(r.total_usd || 0),
+          stateCode: r.state_code ? String(r.state_code) : undefined,
+          status: String(r.status || 'paid'),
+          issuedAt: String(r.issued_at),
+        }));
+      }
+    }
+    return includeAll
+      ? this.data.billingInvoices
+      : this.data.billingInvoices.filter((inv) => inv.userEmail.toLowerCase() === clean);
+  }
+
+  async getBillingInvoiceByNumber(invoiceNumber: string) {
+    const target = invoiceNumber.trim();
+    if (isPostgresConfigured()) {
+      const res = await queryPg<Record<string, unknown>>(
+        'SELECT * FROM public.billing_invoices WHERE invoice_number = $1 LIMIT 1',
+        [target]
+      ).catch(() => null);
+      if (res && res.rows[0]) {
+        const r = res.rows[0];
+        return {
+          id: String(r.id),
+          invoiceNumber: String(r.invoice_number),
+          userEmail: String(r.user_email),
+          planLabel: String(r.plan_label),
+          cohortTag: String(r.cohort_tag || 'organic'),
+          lockedPlanPrice: Number(r.locked_plan_price || 0),
+          totalUsd: Number(r.total_usd || 0),
+          stateCode: r.state_code ? String(r.state_code) : undefined,
+          status: String(r.status || 'paid'),
+          issuedAt: String(r.issued_at),
+        };
+      }
+    }
+    return this.data.billingInvoices.find((inv) => inv.invoiceNumber === target) || null;
+  }
+
   async hasSeedChunkApplied(chunkId: string, chunkSha256: string): Promise<boolean> {
     if (isPostgresConfigured()) {
       const res = await queryPg<{ chunk_sha256: string }>(
@@ -2390,6 +2616,170 @@ export class Prob8PersistenceStore {
         [chunkId, chunkSha256, recordCount, entry.appliedAt]
       ).catch(() => null);
     }
+  }
+
+  async updatePrivacyOptOutStatus(
+    id: string,
+    status: PrivacyOptOutRequest['status'],
+    notes?: string
+  ): Promise<PrivacyOptOutRequest | null> {
+    const resolvedAt = status === 'completed' || status === 'rejected' ? new Date().toISOString() : undefined;
+    if (isPostgresConfigured()) {
+      const res = await queryPg<{
+        id: string;
+        requester_email: string;
+        state_code: string;
+        request_type: PrivacyOptOutRequest['requestType'];
+        target_phone_or_address: string | null;
+        status: PrivacyOptOutRequest['status'];
+        notes: string | null;
+        created_at: string;
+        resolved_at: string | null;
+      }>(
+        `UPDATE public.privacy_opt_out_requests
+         SET status = $2,
+             notes = COALESCE($3, notes),
+             resolved_at = $4
+         WHERE id = $1
+         RETURNING *`,
+        [id, status, notes ?? null, resolvedAt ?? null]
+      ).catch(() => null);
+      if (res && res.rows[0]) {
+        const r = res.rows[0];
+        return {
+          id: r.id,
+          requesterEmail: r.requester_email,
+          stateCode: r.state_code,
+          requestType: r.request_type,
+          targetPhoneOrAddress: r.target_phone_or_address || undefined,
+          status: r.status,
+          notes: r.notes || undefined,
+          createdAt: String(r.created_at),
+          resolvedAt: r.resolved_at ? String(r.resolved_at) : undefined,
+        };
+      }
+    }
+    const idx = this.data.privacyOptOutRequests.findIndex((r) => r.id === id);
+    if (idx < 0) return null;
+    const updated: PrivacyOptOutRequest = {
+      ...this.data.privacyOptOutRequests[idx],
+      status,
+      notes: notes ?? this.data.privacyOptOutRequests[idx].notes,
+      resolvedAt: resolvedAt ?? this.data.privacyOptOutRequests[idx].resolvedAt,
+    };
+    this.data.privacyOptOutRequests[idx] = updated;
+    return updated;
+  }
+
+  async getAllAgentApiKeys(): Promise<Array<AgentApiKeyRecord & { userEmail?: string }>> {
+    if (isPostgresConfigured()) {
+      const res = await queryPg<{
+        id: string;
+        user_id: string | null;
+        user_email: string | null;
+        label: string;
+        key_prefix: string;
+        scopes: string[] | null;
+        rate_limit_rpm: number | null;
+        last_used_at: string | null;
+        revoked_at: string | null;
+        created_at: string;
+      }>(
+        'SELECT id, user_id, user_email, label, key_prefix, scopes, rate_limit_rpm, last_used_at, revoked_at, created_at FROM public.agent_api_keys ORDER BY created_at DESC LIMIT 200'
+      ).catch(() => null);
+      if (res) {
+        return res.rows.map((r) => ({
+          id: r.id,
+          userId: r.user_id || '',
+          userEmail: r.user_email || undefined,
+          label: r.label,
+          keyPrefix: r.key_prefix,
+          scopes: Array.isArray(r.scopes) ? r.scopes : [],
+          rateLimitRpm: Number(r.rate_limit_rpm || 60),
+          lastUsedAt: r.last_used_at ? String(r.last_used_at) : undefined,
+          revokedAt: r.revoked_at ? String(r.revoked_at) : undefined,
+          createdAt: String(r.created_at),
+        }));
+      }
+    }
+    return this.data.agentApiKeys.map(({ keyHash: _unused, ...rest }) => rest);
+  }
+
+  async revokeAgentApiKey(id: string): Promise<boolean> {
+    const revokedAt = new Date().toISOString();
+    let found = false;
+    this.data.agentApiKeys = this.data.agentApiKeys.map((k) => {
+      if (k.id === id || toDeterministicUuid(k.id) === id) {
+        found = true;
+        return { ...k, revokedAt };
+      }
+      return k;
+    });
+    if (isPostgresConfigured()) {
+      const res = await queryPg(
+        'UPDATE public.agent_api_keys SET revoked_at = $2 WHERE id = $1',
+        [toDeterministicUuid(id), revokedAt]
+      ).catch(() => null);
+      if (res && (res.rowCount || 0) > 0) found = true;
+    }
+    return found;
+  }
+
+  async enqueueEmailOutbox(entry: {
+    recipientEmail: string;
+    subject: string;
+    textBody: string;
+    category: string;
+  }): Promise<{ id: string; recipientEmail: string; subject: string; textBody: string; category: string; status: string; createdAt: string }> {
+    const em = {
+      id: toDeterministicUuid(`mail:${entry.recipientEmail}:${Date.now()}:${Math.random()}`),
+      recipientEmail: entry.recipientEmail.toLowerCase(),
+      subject: entry.subject,
+      textBody: entry.textBody,
+      category: entry.category,
+      status: 'queued',
+      createdAt: new Date().toISOString(),
+    };
+    this.data.emailOutbox.unshift(em);
+    if (this.data.emailOutbox.length > 500) this.data.emailOutbox.length = 500;
+    if (isPostgresConfigured()) {
+      await queryPg(
+        `INSERT INTO public.email_outbox (id, recipient_email, subject, text_body, category, status, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [em.id, em.recipientEmail, em.subject, em.textBody, em.category, em.status, em.createdAt]
+      ).catch(() => null);
+    }
+    return em;
+  }
+
+  async getRecentEmailOutbox(limit = 50) {
+    const safeLimit = Math.min(200, Math.max(1, limit));
+    if (isPostgresConfigured()) {
+      const res = await queryPg<{
+        id: string;
+        recipient_email: string;
+        subject: string;
+        text_body: string;
+        category: string;
+        status: string;
+        created_at: string;
+      }>(
+        'SELECT id, recipient_email, subject, text_body, category, status, created_at FROM public.email_outbox ORDER BY created_at DESC LIMIT $1',
+        [safeLimit]
+      ).catch(() => null);
+      if (res) {
+        return res.rows.map((r) => ({
+          id: r.id,
+          recipientEmail: r.recipient_email,
+          subject: r.subject,
+          textBody: r.text_body,
+          category: r.category,
+          status: r.status,
+          createdAt: String(r.created_at),
+        }));
+      }
+    }
+    return this.data.emailOutbox.slice(0, safeLimit);
   }
 }
 

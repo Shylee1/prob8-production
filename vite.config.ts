@@ -94,6 +94,22 @@ function prob8Sha256SriPlugin(): Plugin {
   };
 }
 
+function prob8StripRestrictedPreloadsPlugin(): Plugin {
+  return {
+    name: 'prob8-strip-restricted-preloads',
+    apply: 'build',
+    transformIndexHtml(html, ctx) {
+      if (ctx.filename && ctx.filename.endsWith('internal-admin.html')) {
+        return html;
+      }
+      return html.replace(
+        /\s*<link\b[^>]*rel=["']modulepreload["'][^>]*href=["'][^"']*(?:admin-console|affiliate-portal)[^"']*["'][^>]*>/gi,
+        ''
+      );
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
     plugins: [
@@ -153,25 +169,34 @@ export default defineConfig(() => {
       }),
       prob8PrivateChunkHardeningPlugin(),
       prob8Sha256SriPlugin(),
+      prob8StripRestrictedPreloadsPlugin(),
     ],
-    esbuild: {
-      drop: ['console', 'debugger'] as ('console' | 'debugger')[],
-      legalComments: 'none' as const,
-    },
     build: {
       sourcemap: false,
-      minify: 'esbuild' as const,
+      minify: true,
       cssMinify: true,
+      modulePreload: {
+        resolveDependencies: (_url, deps) =>
+          deps.filter((d) => !d.includes('admin-console') && !d.includes('affiliate-portal')),
+      },
       rollupOptions: {
+        input: {
+          main: path.resolve(import.meta.dirname, 'index.html'),
+          admin: path.resolve(import.meta.dirname, 'internal-admin.html'),
+        },
         output: {
+          comments: false,
           codeSplitting: {
             groups: [
-              { name: 'admin-console', test: /src[\\/]components[\\/]AdminDashboardView/ },
-              { name: 'affiliate-portal', test: /src[\\/]components[\\/]AffiliatePortalView/ },
-              { name: 'vendor-react', test: /node_modules[\\/](react|react-dom)[\\/]/ },
-              { name: 'vendor-motion', test: /node_modules[\\/](motion|lenis)[\\/]/ },
-              { name: 'vendor-map', test: /node_modules[\\/]leaflet[\\/]/ },
-              { name: 'vendor-three', test: /node_modules[\\/]three[\\/]/ },
+              { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 40 },
+              { name: 'vendor-motion', test: /node_modules[\\/](motion|lenis)[\\/]/, priority: 35 },
+              { name: 'vendor-map', test: /node_modules[\\/]leaflet[\\/]/, priority: 35 },
+              { name: 'vendor-three', test: /node_modules[\\/]three[\\/]/, priority: 35 },
+              { name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/, priority: 35 },
+              { name: 'shared-core', test: /src[\\/](services|utils)[\\/]/, priority: 30, minShareCount: 2 },
+              { name: 'vendor-libs', test: /node_modules[\\/]/, priority: 25, minShareCount: 2 },
+              { name: 'admin-console', test: /src[\\/]components[\\/]Admin(DashboardView|DocumentTriagePanel|BroadcastPanel|CrawlerGraphPanel|InvestigationPanel|OpsSettingsPanel|FloatingAiChat)\.tsx$/, priority: 15 },
+              { name: 'affiliate-portal', test: /src[\\/]components[\\/]AffiliatePortalView\.tsx$/, priority: 15 },
             ],
           },
         },

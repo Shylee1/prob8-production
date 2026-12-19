@@ -328,7 +328,7 @@ export const StandaloneAffiliateShell: React.FC<{
                 Affiliate Partner Portal
               </h1>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Isolated partner session ({AFFILIATE_PRO_RECURRING_PCT}% recurring Pro · ${AFFILIATE_LIFETIME_FLAT_USD} flat Lifetime · {AFFILIATE_COOKIE_DAYS}-day attribution).
+                Isolated partner session (25%–40% tiered recurring Pro for Months 1–12 · 0% at Month 13+ · {AFFILIATE_COOKIE_DAYS}-day attribution).
               </p>
             </div>
 
@@ -576,7 +576,7 @@ export const StandaloneAffiliateShell: React.FC<{
                 <section className="rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] p-5 space-y-2">
                   <h2 className="text-sm font-bold">Attribution &amp; Commission Timeline</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    1. <strong>?ref={account.referralCode}</strong> cookie set ({AFFILIATE_COOKIE_DAYS}d window) → 2. Free-Tier Signup attributed → 3. Paid Pro ($79/mo → 30% recurring) or Lifetime ($699 → ${AFFILIATE_LIFETIME_FLAT_USD} flat) converted → 4. Refund / chargeback reversal automatically adjusts net owed balance.
+                    1. <strong>?ref={account.referralCode}</strong> cookie set ({AFFILIATE_COOKIE_DAYS}d window) → 2. Free-Tier Signup attributed → 3. Paid Pro ($199/$299/mo → 25%–40% tiered Months 1–12, NET-30 hold) converted → 4. Refund / chargeback reversal automatically adjusts net owed balance.
                   </p>
                 </section>
               </div>

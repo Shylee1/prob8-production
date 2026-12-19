@@ -46,7 +46,13 @@ interface SettingsViewProps {
   promoCodes?: PromoCode[];
   onToggleTheme: () => void;
   onUpdateProfile: (patch: Partial<UserProfile>) => void;
-  onCheckoutPlan: (plan: 'pro' | 'vip_lifetime', isTrial?: boolean, promoCode?: string) => void;
+  onCheckoutPlan: (
+    plan: 'pro' | 'vip_lifetime',
+    isTrial?: boolean,
+    promoCode?: string,
+    billingInterval?: 'monthly' | 'annual',
+    redeemFreeMonth?: boolean
+  ) => void;
   onOpenAffiliatePortal: () => void;
   onOpenSupport?: () => void;
   onOpenLegal?: () => void;
@@ -133,6 +139,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [promoInput, setPromoInput] = useState<string>('');
   const [appliedPromoCode, setAppliedPromoCode] = useState<string | undefined>(undefined);
   const [promoFeedback, setPromoFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [billingInvoices, setBillingInvoices] = useState<
+    Array<{
+      invoiceNumber: string;
+      planLabel: string;
+      totalUsd: number;
+      status: string;
+      issuedAt: string;
+    }>
+  >([]);
+  const [invoicesLoaded, setInvoicesLoaded] = useState(false);
+  const [showCancelFlow, setShowCancelFlow] = useState(false);
+  const [cancelReasonChoice, setCancelReasonChoice] = useState<string>('Too expensive right now');
+  const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
+
+  const refreshBillingInvoices = async () => {
+    try {
+      const resp = await fetch('/api/billing/invoices', { credentials: 'include', cache: 'no-store' });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.ok && Array.isArray(data.invoices)) {
+        setBillingInvoices(data.invoices);
+      }
+    } catch {
+      // Keep UI resilient offline
+    } finally {
+      setInvoicesLoaded(true);
+    }
+  };
+
+  useEffect(() => {
+    void refreshBillingInvoices();
+  }, [profile?.email, profile?.subscriptionTier]);
 
   const [hardwareSpec, setHardwareSpec] = useState<DeviceHardwareProfile>(() =>
     detectClientHardwareProfile()
@@ -1054,7 +1091,7 @@ Quick Install Options:
       </section>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* 3. Unified Tier Billing & Payment Processor */}
+        {/* 3. Unified Tier Billing & Payment Processor (§8.1) */}
         <section className="rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] p-6 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -1062,7 +1099,11 @@ Quick Install Options:
               Subscription &amp; Self-Serve Billing
             </h2>
             <span className="font-mono text-xs font-bold uppercase text-[#0B6B56] dark:text-[#8DF4D6]">
-              {formatTierLabel(profile?.subscriptionTier ?? 'free')}
+              {profile?.subscriptionTier === 'vip_lifetime'
+                ? 'VIP Lifetime (Admin Comp)'
+                : profile?.subscriptionTier === 'pro'
+                  ? `Pro ($${profile.lockedPlanPrice ?? 199}/mo Locked)`
+                  : 'Free Tier ($0/mo)'}
             </span>
           </div>
 
@@ -1078,15 +1119,45 @@ Quick Install Options:
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {profile?.subscriptionTier === 'vip_lifetime'
-                ? 'Permanent Prob8 Lifetime unlocked ($0 recurring forever). Full 50-state + DC dossiers, Built-In Skip Trace, Prob8 Underwriter & Automated Docket Sync.'
-                : formattedTrialEnd
-                  ? `7-Day Free Trial active through ${formattedTrialEnd}. Converts to $79/mo thereafter.`
-                  : 'Pro unlocks 100% of all 3,143 US counties, Built-In Zero-Key Skip Trace, Automated Docket Sync, Prob8 Underwriting & localized contracts.'}
+                ? 'Admin-granted VIP Lifetime ($0 recurring). Not available via public checkout or promo codes.'
+                : profile?.subscriptionTier === 'pro'
+                  ? `Locked rate: $${profile.lockedPlanPrice ?? 199}/mo · Status: ${profile.billingStatus ?? 'active'}. Canceling and returning later forfeits a grandfathered $199/mo lock.`
+                  : 'Free Tier includes 10 dossiers/county. Early Adopter Pro is $199/mo until 1,000 paid members, then shifts automatically to $299/mo.'}
             </p>
+            {profile?.subscriptionTier !== 'vip_lifetime' && (
+              <p className="text-[11px] font-semibold text-[#0B6B56] dark:text-[#8DF4D6]">
+                Refer 3 = Free Month credits banked: {Math.max(0, Math.floor(profile?.bankedFreeMonths ?? 0))} ({(profile?.paidReferralsCount ?? 0) % 3}/3 toward next credit)
+              </p>
+            )}
           </div>
 
           {profile?.subscriptionTier !== 'vip_lifetime' && (
             <div className="space-y-3">
+              {Math.max(0, Math.floor(profile?.bankedFreeMonths ?? 0)) > 0 && (
+                <button
+                  type="button"
+                  data-testid="redeem-free-month-btn"
+                  onClick={async () => {
+                    const resp = await fetch('/api/billing/subscription/action', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      credentials: 'include',
+                      body: JSON.stringify({ action: 'redeem_free_month' }),
+                    });
+                    const data = await resp.json().catch(() => ({}));
+                    if (resp.ok && data.ok) {
+                      onUpdateProfile({ bankedFreeMonths: data.user?.bankedFreeMonths ?? 0 });
+                      setBillingStatus('Free Month credit applied ($0 due on your next billing cycle).');
+                    } else {
+                      setBillingStatus(data.error || 'Unable to redeem banked credit.');
+                    }
+                  }}
+                  className="w-full h-10 rounded-xl border border-[#0B6B56]/40 bg-[#E8FAF4] dark:bg-[#4ECBA8]/15 px-4 text-xs font-bold text-[#0B6B56] dark:text-[#8DF4D6] hover:bg-[#0B6B56]/15"
+                >
+                  Redeem Free Month ({Math.max(0, Math.floor(profile?.bankedFreeMonths ?? 0))} Available — $0 Next Cycle)
+                </button>
+              )}
+
               <div className="rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-slate-50/70 dark:bg-[#050911] p-3 space-y-1.5">
                 <div className="flex items-center gap-2">
                   <Tag className="h-3.5 w-3.5 text-[#0B6B56] dark:text-[#8DF4D6] shrink-0" />
@@ -1095,7 +1166,7 @@ Quick Install Options:
                     aria-label="Billing promo code"
                     value={promoInput}
                     onChange={(e) => setPromoInput(e.target.value)}
-                    placeholder="Have a promo code? (e.g. PROBATE50)"
+                    placeholder="Optional campaign promo code"
                     className="flex-1 min-w-0 h-8 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] px-2.5 font-mono text-xs uppercase text-slate-900 dark:text-white"
                   />
                   {appliedPromoCode ? (
@@ -1139,58 +1210,230 @@ Quick Install Options:
                     <button
                       type="button"
                       onClick={() => {
-                        onCheckoutPlan('pro', true, appliedPromoCode);
-                        setBillingStatus(
-                          `${effectiveTrialDays}-Day Free Trial of Prob8 Pro ($${proPreview.grossUsd}/mo after trial) activated.`
-                        );
+                        onCheckoutPlan('pro', false, appliedPromoCode, 'monthly', false);
+                        setBillingStatus(`Prob8 Pro monthly plan activated via ${processorMeta.name}.`);
                       }}
                       className="h-10 rounded-xl bg-[#0B6B56] px-3 text-xs font-semibold text-white hover:bg-[#085443]"
                     >
-                      Start {effectiveTrialDays}-Day Free Trial
+                      Upgrade Pro (Monthly)
                     </button>
                     <button
                       type="button"
                       onClick={() => {
-                        onCheckoutPlan('pro', false, appliedPromoCode);
-                        setBillingStatus(
-                          `Prob8 Pro ($${proPreview.grossUsd}/mo) processed via ${processorMeta.name}.`
-                        );
+                        onCheckoutPlan('pro', false, appliedPromoCode, 'annual', false);
+                        setBillingStatus(`Prob8 Pro annual (2 months free) activated via ${processorMeta.name}.`);
                       }}
                       className="h-10 rounded-xl bg-[#08101C] dark:bg-[#4ECBA8] dark:text-[#050911] px-3 text-xs font-semibold text-white"
                     >
-                      Upgrade Pro (${proPreview.grossUsd}/mo)
+                      Upgrade Annual (2 Mo Free)
                     </button>
                   </>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onCheckoutPlan('vip_lifetime', false, appliedPromoCode);
-                    setBillingStatus(
-                      `Prob8 Lifetime ($${lifetimePreview.grossUsd} One-Time) unlocked permanently via ${processorMeta.name}.`
-                    );
-                  }}
-                  className="sm:col-span-2 h-10 rounded-xl border border-[#0B6B56]/40 dark:border-[#4ECBA8]/35 bg-[#E8FAF4] dark:bg-[#4ECBA8]/15 px-4 text-xs font-bold text-[#0B6B56] dark:text-[#8DF4D6] hover:bg-[#085443]/20"
-                >
-                  Unlock Prob8 Lifetime (${lifetimePreview.grossUsd} One-Time — Zero Recurring Fees)
-                </button>
-
                 {profile?.subscriptionTier === 'pro' && !profile?.isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onUpdateProfile({ subscriptionTier: 'free', trialEndsAt: undefined });
-                      setBillingStatus('Subscription paused and switched cleanly to Free Tier ($0/mo).');
-                    }}
-                    className="sm:col-span-2 h-9 rounded-xl border border-rose-200 dark:border-rose-900 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                  >
-                    One-Click Pause / Switch to Free Tier
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const action = profile.billingStatus === 'paused' ? 'resume' : 'pause';
+                        const resp = await fetch('/api/billing/subscription/action', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          credentials: 'include',
+                          body: JSON.stringify({ action, pauseDays: 30, reason: 'retention_pause' }),
+                        });
+                        const data = await resp.json().catch(() => ({}));
+                        if (resp.ok && data.ok) {
+                          onUpdateProfile({ billingStatus: data.user?.billingStatus, pausedUntil: data.user?.pausedUntil });
+                          setBillingStatus(
+                            action === 'pause'
+                              ? 'Subscription paused for 30 days. Your locked rate is preserved while paused.'
+                              : 'Subscription resumed cleanly at your locked rate.'
+                          );
+                        } else {
+                          setBillingStatus(data.error || 'Unable to update pause state.');
+                        }
+                      }}
+                      className="h-9 rounded-xl border border-[#0B6B56]/40 text-xs font-semibold text-[#0B6B56] dark:text-[#8DF4D6] hover:bg-[#E8FAF4] dark:hover:bg-[#0E1B2E]"
+                    >
+                      {profile.billingStatus === 'paused' ? 'Resume Subscription' : 'Pause 30 Days (Keep Lock)'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-cancel-flow-btn"
+                      onClick={() => setShowCancelFlow((prev) => !prev)}
+                      className="h-9 rounded-xl border border-rose-200 dark:border-rose-900 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                    >
+                      1-Click Cancel / Downgrade
+                    </button>
+                  </>
                 )}
               </div>
+
+              {/* 1-Click Offboarding Survey + Pause Retention Offer (§8.1) */}
+              {showCancelFlow && profile?.subscriptionTier === 'pro' && !profile?.isAdmin && (
+                <div
+                  data-testid="offboarding-survey-panel"
+                  className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 p-4 space-y-3"
+                >
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      Before you cancel — keep your ${profile.lockedPlanPrice ?? 199}/mo rate?
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Canceling releases your locked rate permanently if Prob8 Pro is at $299/mo when you return.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="retention-pause-offer-btn"
+                    onClick={async () => {
+                      const resp = await fetch('/api/billing/subscription/action', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'include',
+                        body: JSON.stringify({ action: 'pause', pauseDays: 30, reason: 'retention_pause_offer' }),
+                      });
+                      const data = await resp.json().catch(() => ({}));
+                      if (resp.ok && data.ok) {
+                        onUpdateProfile({ billingStatus: data.user?.billingStatus, pausedUntil: data.user?.pausedUntil });
+                        setShowCancelFlow(false);
+                        setBillingStatus('Paused for 30 days — your locked rate is preserved.');
+                      } else {
+                        setBillingStatus(data.error || 'Unable to pause subscription.');
+                      }
+                    }}
+                    className="w-full h-9 rounded-lg bg-[#0B6B56] px-3 text-xs font-bold text-white hover:bg-[#085443]"
+                  >
+                    Pause 30 Days Instead (Keep ${profile.lockedPlanPrice ?? 199}/mo Lock)
+                  </button>
+
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      Quick 1-click reason for leaving:
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {[
+                        'Too expensive right now',
+                        'Not actively investing',
+                        'Missing county data',
+                        'Taking a temporary break',
+                        'Switched tools',
+                        'Other',
+                      ].map((reasonLabel) => (
+                        <button
+                          key={reasonLabel}
+                          type="button"
+                          onClick={() => setCancelReasonChoice(reasonLabel)}
+                          className={`h-8 rounded-lg border px-2.5 text-left text-[11px] font-medium transition-colors ${
+                            cancelReasonChoice === reasonLabel
+                              ? 'border-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                              : 'border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {reasonLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowCancelFlow(false)}
+                      className="h-8 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] px-3 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      Keep Pro
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="confirm-cancel-downgrade-btn"
+                      disabled={isSubmittingCancel}
+                      onClick={async () => {
+                        setIsSubmittingCancel(true);
+                        try {
+                          const resp = await fetch('/api/billing/subscription/action', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            credentials: 'include',
+                            body: JSON.stringify({ action: 'cancel', reason: cancelReasonChoice }),
+                          });
+                          const data = await resp.json().catch(() => ({}));
+                          if (resp.ok && data.ok) {
+                            onUpdateProfile({
+                              subscriptionTier: 'free',
+                              billingStatus: 'cancelled',
+                              lockedPlanPrice: undefined,
+                              trialEndsAt: undefined,
+                              cancelReason: cancelReasonChoice,
+                            });
+                            setShowCancelFlow(false);
+                            setBillingStatus('Cancelled and switched to Free Tier ($0/mo). Prior locked rate released.');
+                          } else {
+                            setBillingStatus(data.error || 'Unable to cancel subscription.');
+                          }
+                        } finally {
+                          setIsSubmittingCancel(false);
+                        }
+                      }}
+                      className="h-8 rounded-lg bg-rose-600 px-3 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+                    >
+                      {isSubmittingCancel ? 'Cancelling...' : 'Confirm Cancel / Downgrade'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
+
+          {/* Billing Invoices & 1-Click PDF Downloads (§8.1) */}
+          <div className="rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-slate-50/60 dark:bg-[#050911] p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                Invoices &amp; PDF Receipts ({billingInvoices.length})
+              </p>
+              <button
+                type="button"
+                onClick={() => void refreshBillingInvoices()}
+                className="text-[11px] font-semibold text-[#0B6B56] dark:text-[#8DF4D6] hover:underline"
+              >
+                Refresh
+              </button>
+            </div>
+            {billingInvoices.length === 0 ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {invoicesLoaded
+                  ? 'No invoices issued yet for this account.'
+                  : 'Loading invoice receipts...'}
+              </p>
+            ) : (
+              <div className="divide-y divide-[#E2EBEB] dark:divide-[#172A46] max-h-40 overflow-y-auto">
+                {billingInvoices.map((inv) => (
+                  <div key={inv.invoiceNumber} className="flex items-center justify-between gap-2 py-2 text-[11px]">
+                    <div className="min-w-0">
+                      <p className="font-mono font-semibold text-slate-900 dark:text-white truncate">
+                        {inv.invoiceNumber} · ${Number(inv.totalUsd).toFixed(2)}
+                      </p>
+                      <p className="text-slate-500 dark:text-slate-400 truncate">
+                        {inv.planLabel} · {inv.issuedAt.slice(0, 10)}
+                      </p>
+                    </div>
+                    <a
+                      href={`/api/billing/invoices/${encodeURIComponent(inv.invoiceNumber)}/pdf`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={`download-invoice-${inv.invoiceNumber}`}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] px-2 font-semibold text-[#0B6B56] dark:text-[#8DF4D6] hover:bg-[#E8FAF4] dark:hover:bg-[#0E1B2E]"
+                    >
+                      <Download className="h-3 w-3" />
+                      PDF
+                    </a>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {onOpenSupport && (
             <button
@@ -1198,7 +1441,7 @@ Quick Install Options:
               onClick={onOpenSupport}
               className="w-full h-9 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
-              Billing Question, Suggestion, or Refund Request &rarr;
+              Billing Question, Invoices, or Refund Request &rarr;
             </button>
           )}
         </section>

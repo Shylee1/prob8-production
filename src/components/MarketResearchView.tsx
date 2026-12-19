@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Building2,
@@ -13,8 +13,8 @@ import {
   ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
-import type { PropertyRecord } from '../types';
-import { getCountyResourcesForProperty } from '../utils/countyResources';
+import type { CountyResource, PropertyRecord } from '../types';
+import { fetchCountyResourcesRemote } from '../services/engineClient';
 import { formatCurrency, formatDateShort } from '../utils/formatters';
 import { resolveSmartPropertyMedia } from '../utils/mediaGallery';
 import { OpenMap } from './OpenMap';
@@ -34,7 +34,19 @@ export const MarketResearchView: React.FC<MarketResearchViewProps> = ({
   onSaveToPipeline,
   isSaved,
 }) => {
-  const countyRes = useMemo(() => getCountyResourcesForProperty(property), [property]);
+  const [countyRes, setCountyRes] = useState<CountyResource | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchCountyResourcesRemote<CountyResource>(property)
+      .then((res) => {
+        if (active && res) setCountyRes(res);
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, [property]);
   const media = useMemo(
     () => resolveSmartPropertyMedia(property.zillowData.photos, property.redfinData.photos),
     [property.zillowData.photos, property.redfinData.photos]
@@ -148,13 +160,13 @@ export const MarketResearchView: React.FC<MarketResearchViewProps> = ({
         <div className="rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">County Velocity</p>
           <p className="mt-1 font-mono text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-            {countyRes.countyMarketMetrics.medianDaysOnMarket > 0
-              ? `${countyRes.countyMarketMetrics.medianDaysOnMarket} DOM`
+            {(countyRes?.countyMarketMetrics.medianDaysOnMarket ?? 0) > 0
+              ? `${countyRes?.countyMarketMetrics.medianDaysOnMarket} DOM`
               : 'Verify MLS'}
           </p>
           <p className="mt-0.5 font-mono text-[11px] text-emerald-600 dark:text-[#8DF4D6] tabular-nums">
-            {countyRes.countyMarketMetrics.yoyAppreciationPct !== 0
-              ? `+${countyRes.countyMarketMetrics.yoyAppreciationPct}% YoY`
+            {(countyRes?.countyMarketMetrics.yoyAppreciationPct ?? 0) !== 0
+              ? `+${countyRes?.countyMarketMetrics.yoyAppreciationPct}% YoY`
               : `${property.county}, ${property.state}`}
           </p>
         </div>
@@ -162,14 +174,14 @@ export const MarketResearchView: React.FC<MarketResearchViewProps> = ({
         <div className="rounded-2xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#08101C] p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">County Assessor / Probate Court</p>
           <p className="mt-1 font-mono text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-            {countyRes.countyMarketMetrics.investorSharePct > 0
-              ? `${countyRes.countyMarketMetrics.investorSharePct}%`
-              : countyRes.state}
+            {(countyRes?.countyMarketMetrics.investorSharePct ?? 0) > 0
+              ? `${countyRes?.countyMarketMetrics.investorSharePct}%`
+              : countyRes?.state || property.state}
           </p>
           <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {countyRes.countyMarketMetrics.medianSalePrice > 0
-              ? `Median ${formatCurrency(countyRes.countyMarketMetrics.medianSalePrice)}`
-              : countyRes.probateCourtClerk.officeName}
+            {(countyRes?.countyMarketMetrics.medianSalePrice ?? 0) > 0
+              ? `Median ${formatCurrency(countyRes?.countyMarketMetrics.medianSalePrice ?? 0)}`
+              : countyRes?.probateCourtClerk.officeName || `${property.county} Probate Clerk`}
           </p>
         </div>
       </div>
@@ -290,7 +302,7 @@ export const MarketResearchView: React.FC<MarketResearchViewProps> = ({
               </div>
             ) : (
               <p className="text-xs text-slate-600 dark:text-slate-300">
-                Court: <strong>{property.courtName}</strong> · Administration: {countyRes.stateProbateRules.administrationTypes} · Creditor Window: {countyRes.stateProbateRules.creditorClaimWindow}.
+                Court: <strong>{property.courtName}</strong> · Administration: {countyRes?.stateProbateRules.administrationTypes || 'Loading...'} · Creditor Window: {countyRes?.stateProbateRules.creditorClaimWindow || 'Verify local docket'}.
               </p>
             )}
           </div>
@@ -338,10 +350,10 @@ export const MarketResearchView: React.FC<MarketResearchViewProps> = ({
               County Clerk &amp; Tax Assessor Research Links
             </h3>
             <p className="text-slate-600 dark:text-slate-300">
-              <strong>{countyRes.probateCourtClerk.officeName}</strong> · {countyRes.probateCourtClerk.phone}
+              <strong>{countyRes?.probateCourtClerk.officeName || `${property.county} Probate Court`}</strong>{countyRes?.probateCourtClerk.phone ? ` · ${countyRes.probateCourtClerk.phone}` : ''}
             </p>
             <p className="text-slate-600 dark:text-slate-300">
-              <strong>{countyRes.taxAssessor.officeName}</strong> · {countyRes.taxAssessor.millageSummary}
+              <strong>{countyRes?.taxAssessor.officeName || `${property.county} Tax Assessor`}</strong>{countyRes?.taxAssessor.millageSummary ? ` · ${countyRes.taxAssessor.millageSummary}` : ''}
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
               <a
@@ -360,22 +372,26 @@ export const MarketResearchView: React.FC<MarketResearchViewProps> = ({
               >
                 <MapPin className="h-3.5 w-3.5" /> Redfin
               </a>
-              <a
-                href={countyRes.probateCourtClerk.portalUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0B6B56]"
-              >
-                <Calendar className="h-3.5 w-3.5" /> Clerk Portal
-              </a>
-              <a
-                href={countyRes.taxAssessor.portalUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0B6B56]"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" /> Tax Assessor
-              </a>
+              {countyRes?.probateCourtClerk.portalUrl && (
+                <a
+                  href={countyRes.probateCourtClerk.portalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0B6B56]"
+                >
+                  <Calendar className="h-3.5 w-3.5" /> Clerk Portal
+                </a>
+              )}
+              {countyRes?.taxAssessor.portalUrl && (
+                <a
+                  href={countyRes.taxAssessor.portalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E2EBEB] dark:border-[#172A46] px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0B6B56]"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" /> Tax Assessor
+                </a>
+              )}
             </div>
           </div>
         </div>

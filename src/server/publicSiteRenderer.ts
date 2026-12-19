@@ -126,13 +126,14 @@ export function renderPublicSitePage(route: PublicPageRoute, options?: { next?: 
   if (route === 'pricing') {
     return renderShell(
       'Pricing — Prob8 Nationwide Probate Intelligence',
-      'Simple, transparent plans for probate real estate investors: $0 Free Tier and $199/mo Early Adopter Pro.',
+      'Simple, transparent plans for probate real estate investors: $0 Free Tier and Early Adopter Pro ($199/mo up to 1,000 paid members, then $299/mo).',
       `<section class="hero">
-        <div class="eyebrow">Transparent Pricing</div>
+        <div class="eyebrow">Transparent Autonomous Pricing</div>
         <h1>Nationwide probate coverage without per-click credit traps.</h1>
-        <p>Start free with 10 dossiers per county or unlock full 3,143-county coverage at the locked Early Adopter Pro rate.</p>
+        <p>Start free with 10 dossiers per county or lock the Early Adopter Pro rate while seats remain out of 1,000 paid members. Canceling and returning forfeits a prior grandfathered lock.</p>
       </section>
-      <section class="grid">
+      <!-- PROB8_AUTONOMOUS_PRICING_HOOK -->
+      <section class="grid" id="prob8-pricing-hook" data-pricing-hook="true">
         <div class="card">
           <h3>Free Tier</h3>
           <div class="price">$0</div>
@@ -141,13 +142,38 @@ export function renderPublicSitePage(route: PublicPageRoute, options?: { next?: 
           <div style="margin-top:24px;"><a class="btn btn-outline" href="/login?mode=signup&amp;next=%2Fapp">Create Free Account</a></div>
         </div>
         <div class="card" style="border-color:#0b6b56;">
-          <h3>Prob8 Pro (Early Adopter)</h3>
-          <div class="price">$199<span style="font-size:16px;font-weight:500;color:#94a3b8;">/mo</span></div>
-          <p class="muted">Locked rate for the first 1,000 paid members</p>
-          <p style="margin-top:16px;">Unlimited 3,143-county probate filings, 8x daily staggered timezone syncs, server-side underwriting, field routing, and Buy-Box alerts.</p>
+          <h3 id="p8-pro-heading">Prob8 Pro (Early Adopter)</h3>
+          <div class="price"><span id="p8-pro-price">$199</span><span style="font-size:16px;font-weight:500;color:#94a3b8;">/mo</span></div>
+          <p class="muted" id="p8-pro-sub">Locked rate for the first 1,000 paid members · <span id="p8-slots-left">1,000</span> early-adopter slots left</p>
+          <p class="muted" id="p8-annual-line" style="margin-top:6px;">Optional annual billing (2 months free): $1,990/yr</p>
+          <p style="margin-top:14px;">Unlimited 3,143-county probate filings, 8x daily staggered timezone syncs, server-side underwriting, field routing, and Buy-Box alerts. Zero $20 launch discounts; full transparent pricing.</p>
           <div style="margin-top:24px;"><a class="btn btn-primary" href="/login?mode=signup&amp;next=%2Fapp">Start with Prob8</a></div>
         </div>
-      </section>`
+      </section>
+      <script>
+        (function () {
+          fetch('/api/public/pricing', { cache: 'no-store' })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) {
+              if (!d || !d.ok) return;
+              var priceEl = document.getElementById('p8-pro-price');
+              var headingEl = document.getElementById('p8-pro-heading');
+              var subEl = document.getElementById('p8-pro-sub');
+              var annualEl = document.getElementById('p8-annual-line');
+              if (priceEl) priceEl.textContent = '$' + Number(d.proMonthlyUsd).toFixed(0);
+              if (headingEl) headingEl.textContent = d.earlyAdopterActive ? 'Prob8 Pro (Early Adopter)' : 'Prob8 Pro (Standard)';
+              if (subEl) {
+                subEl.textContent = d.earlyAdopterActive
+                  ? 'Locked rate for the first ' + Number(d.earlyAdopterCap).toLocaleString() + ' paid members · ' + Number(d.earlyAdopterRemaining).toLocaleString() + ' slots left'
+                  : 'Standard Pro rate (Early Adopter cap of ' + Number(d.earlyAdopterCap).toLocaleString() + ' reached)';
+              }
+              if (annualEl) {
+                annualEl.textContent = 'Optional annual billing (2 months free): $' + Number(d.proAnnualUsd).toLocaleString() + '/yr (save $' + Number(d.proAnnualSavingsUsd).toLocaleString() + ')';
+              }
+            })
+            .catch(function () {});
+        })();
+      </script>`
     );
   }
 

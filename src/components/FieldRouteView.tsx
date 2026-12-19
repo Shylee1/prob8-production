@@ -13,7 +13,7 @@ import {
 import type { FieldRouteStop, PipelineDeal, PropertyRecord } from '../types';
 import { apiFetch } from '../services/dataService';
 import { formatCurrency, formatDateShort } from '../utils/formatters';
-import { optimizeFieldRouteOrder } from '../utils/routeOptimizer';
+import { optimizeRouteRemote } from '../services/engineClient';
 import { OpenMap, type OpenMapMarker } from './OpenMap';
 
 interface FieldRouteViewProps {
@@ -224,11 +224,15 @@ export const FieldRouteView: React.FC<FieldRouteViewProps> = ({
               {stops.length > 1 && onReorderStops && (
                 <button
                   type="button"
-                  onClick={() => {
-                    const { ordered, totalDistanceMiles } = optimizeFieldRouteOrder(stops);
-                    onReorderStops(ordered);
-                    setGeoMessage(`Sorted ${ordered.length} stops (~${totalDistanceMiles} mi shortest loop).`);
-                    void handleComputeTurnByTurn(ordered);
+                  onClick={async () => {
+                    const res = await optimizeRouteRemote(stops);
+                    if (!res) {
+                      setGeoMessage('Unable to optimize route right now. Sign in and try again.');
+                      return;
+                    }
+                    onReorderStops(res.ordered);
+                    setGeoMessage(`Sorted ${res.ordered.length} stops (~${res.totalDistanceMiles} mi shortest loop).`);
+                    void handleComputeTurnByTurn(res.ordered);
                   }}
                   className="inline-flex shrink-0 h-10 items-center gap-2 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-4 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                 >

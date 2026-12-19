@@ -159,8 +159,7 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
             Prob8 Partner &amp; Affiliate Program
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Earn {AFFILIATE_PRO_RECURRING_PCT}% recurring monthly on Prob8 Pro ($23.70/mo) plus $
-            {AFFILIATE_LIFETIME_FLAT_USD} flat on every $699 Lifetime license.
+            Earn tiered 25%–40% recurring monthly (starting at {AFFILIATE_PRO_RECURRING_PCT}%) on active Prob8 Pro ($199/$299/mo) referrals for Months 1–12.
           </p>
         </div>
 
@@ -180,26 +179,26 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
         <div className="rounded-2xl border border-emerald-500/25 bg-white dark:bg-[#08101C] p-4 space-y-1">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
             <TrendingUp className="h-3.5 w-3.5 text-[#0B6B56] dark:text-[#8DF4D6]" />
-            Prob8 Pro ($79/mo)
+            Prob8 Pro ($199/$299/mo)
           </p>
           <p className="font-mono text-2xl font-bold text-[#0B6B56] dark:text-[#8DF4D6]">
-            30% Recurring
+            25%–40%
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            $23.70 every month per active Pro subscriber
+            Months 1–12 recurring; decays to 0% Month 13+
           </p>
         </div>
 
         <div className="rounded-2xl border border-[#0B6B56]/25 dark:border-[#4ECBA8]/25 bg-white dark:bg-[#08101C] p-4 space-y-1">
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
             <DollarSign className="h-3.5 w-3.5 text-[#0B6B56] dark:text-[#8DF4D6]" />
-            Prob8 Lifetime ($699)
+            250-Account Milestone
           </p>
           <p className="font-mono text-2xl font-bold text-[#0B6B56] dark:text-[#8DF4D6]">
-            ${AFFILIATE_LIFETIME_FLAT_USD} Flat
+            $5,000 Bonus
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Instant flat commission per Lifetime license
+            Repeatable every 250 net-retained paid accounts
           </p>
         </div>
 

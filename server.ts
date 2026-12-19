@@ -2,11 +2,13 @@ import 'dotenv/config';
 import express from 'express';
 import type { Express, NextFunction, Request, Response } from 'express';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as webpush from 'web-push';
 import { getCountyPortalDirectory } from './src/utils/countyResources.ts';
 import { parseCountyProbateCsv } from './src/utils/countyCsvImporter.ts';
 import {
@@ -66,6 +68,7 @@ import type {
   LedgerTransaction,
   PartnerPortfolio,
   PaymentProcessorConfig,
+  PrivacyOptOutRequest,
   PromoCode,
   PropertyRecord,
   RegisteredUserRecord,
@@ -111,6 +114,23 @@ import {
   evaluateOutreachCompliance,
   type OutreachChannel,
 } from './src/utils/outreachGuardrails.ts';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import {
+  PPCP_FEE_SCHEDULE,
+  SUPPORTED_GATEWAY_ADAPTERS,
+  buildProcessorAgnosticCommissionEntry,
+  calculateCohortEarnoutSummary,
+  calculateStateSalesTaxNexus,
+  calculateSubscriptionChargeUsd,
+  canTransitionCommissionStatus,
+  getPublicPricingSnapshot,
+  hasRawCardOrBankData,
+  isForbiddenLifetimePromoCode,
+  normalizeGatewayWebhook,
+  resolveRenewalChargeUsd,
+  transitionSubscriptionState,
+  type SubscriptionActionType,
+} from './src/utils/billingLedgerEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1790,7 +1810,15 @@ export function createProb8App(): Express {
     });
   });
 
-  // Multi-Processor Payment Checkout Endpoint
+  // Autonomous Public Pricing Hook (§8.1) — updates $199 -> $299 at 1,000 paid subscribers
+  app.get('/api/public/pricing', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const activePaidCount = await persistenceStore.getActivePaidSubscriberCount();
+    const snapshot = getPublicPricingSnapshot(activePaidCount);
+    res.json({ ok: true, ...snapshot });
+  });
+
+  // Multi-Processor Payment Checkout Endpoint (§8.1 Server-Enforced State Machine)
   app.post('/api/checkout/process', checkoutRateLimiter, async (req: Request, res: Response) => {
     const session = await getVerifiedSession(req);
     if (!session) {
@@ -1799,23 +1827,33 @@ export function createProb8App(): Express {
     }
     const isAdmin = await isVerifiedFounderAdmin(req);
     const {
-      processor = 'paddle',
+      processor = 'paypal_ppcp',
       plan = 'pro',
+      billingInterval = 'monthly',
       userEmail,
       userId,
-      grossUsd = 79,
-      isTrial = false,
       promoCode,
       affiliateCode,
+      externalCustomerId,
+      externalSubscriptionId,
+      acquisitionSource,
+      cohortTag,
+      redeemFreeMonth = false,
     } = (req.body || {}) as {
       processor?: string;
       plan?: string;
+      billingInterval?: 'monthly' | 'annual';
       userEmail?: string;
       userId?: string;
       grossUsd?: number;
       isTrial?: boolean;
       promoCode?: string;
       affiliateCode?: string;
+      externalCustomerId?: string;
+      externalSubscriptionId?: string;
+      acquisitionSource?: string;
+      cohortTag?: string;
+      redeemFreeMonth?: boolean;
     };
     const requestedEmail = sanitizeEmail(userEmail || session.email);
     if (!requestedEmail || !requestedEmail.includes('@')) {
@@ -1831,39 +1869,172 @@ export function createProb8App(): Express {
       return;
     }
     if (plan === 'vip_lifetime' && !isAdmin) {
-      res.status(403).json({ ok: false, error: 'VIP Lifetime assignment is restricted to Founder Admin.' });
+      res.status(403).json({ ok: false, error: 'VIP Lifetime is restricted to Founder Admin dashboard assignment only (no public checkout or codes).' });
       return;
     }
-    const numericGross = Number(grossUsd);
-    if (!Number.isFinite(numericGross) || numericGross < 0) {
-      res.status(400).json({ ok: false, error: 'Checkout gross amount must be a non-negative number.' });
+    const cleanPromo = promoCode ? String(promoCode).trim().toUpperCase() : undefined;
+    if (cleanPromo && isForbiddenLifetimePromoCode(cleanPromo)) {
+      res.status(400).json({ ok: false, error: 'Lifetime promo or discount codes are prohibited.' });
       return;
     }
-    const allowed = ['paypal', 'polar', 'creem', 'paddle', 'fastspring', 'dodo', 'square', 'authorizenet'];
-    const safeProcessor = (allowed.includes(processor) ? processor : 'paypal') as LedgerTransaction['processor'];
-    const finalGross = isTrial ? 0 : Number(numericGross.toFixed(2));
-    const feeUsd = Number((finalGross > 0 ? finalGross * 0.029 + 0.3 : 0).toFixed(2));
+
+    const allowed = [
+      'paypal_ppcp',
+      'braintree',
+      'stripe_legacy',
+      'paypal_legacy',
+      'paypal',
+      'polar',
+      'creem',
+      'paddle',
+      'fastspring',
+      'dodo',
+      'square',
+      'authorizenet',
+    ];
+    const safeProcessor = (allowed.includes(processor) ? processor : 'paypal_ppcp') as LedgerTransaction['processor'];
+    const users = await persistenceStore.getUsers();
+    const existingUser = users.find((u) => u.email.toLowerCase() === requestedEmail);
+    const activePaidCount = await persistenceStore.getActivePaidSubscriberCount();
+
+    const targetUser: RegisteredUserRecord = existingUser || {
+      id: userId || session.userId || toDeterministicUuid(requestedEmail),
+      email: requestedEmail,
+      fullName: requestedEmail.split('@')[0],
+      signedUpAt: new Date().toISOString(),
+      subscriptionTier: 'free',
+      isAdmin: false,
+      forcePasswordChange: false,
+      status: 'active',
+      homeState: session.homeState,
+    };
+
+    const interval: 'monthly' | 'annual' = billingInterval === 'annual' ? 'annual' : 'monthly';
+    const cleanRef = affiliateCode ? sanitizeText(affiliateCode, 40).toUpperCase() : targetUser.referredBy;
+    const cleanSource = sanitizeText(
+      acquisitionSource || targetUser.acquisitionSource || (cleanRef ? `affiliate_${cleanRef.toLowerCase()}` : 'organic'),
+      64
+    ).toLowerCase();
+    const cleanCohort = sanitizeText(cohortTag || targetUser.cohortTag || cleanSource, 64).toLowerCase();
+
+    let discountPct = 0;
+    if (cleanPromo) {
+      const promos = await persistenceStore.getPromoCodes();
+      const match = promos.find((p) => p.code.trim().toUpperCase() === cleanPromo && p.isActive);
+      if (!match) {
+        res.status(400).json({ ok: false, error: `Promo code "${cleanPromo}" is invalid or inactive.` });
+        return;
+      }
+      if (match.usageLimit > 0 && match.timesUsed >= match.usageLimit) {
+        res.status(400).json({ ok: false, error: `Promo code "${cleanPromo}" has reached its usage limit.` });
+        return;
+      }
+      discountPct = Math.max(0, Math.min(100, match.discountPct || 0));
+      const updatedPromos = promos.map((p) =>
+        p.id === match.id ? { ...p, timesUsed: p.timesUsed + 1 } : p
+      );
+      await persistenceStore.savePromoCodes(updatedPromos);
+    }
+
+    const nowIso = new Date().toISOString();
+    const transition =
+      plan === 'vip_lifetime'
+        ? transitionSubscriptionState(targetUser, 'admin_set_vip_lifetime', {
+            activePaidCount,
+            nowIso,
+            cohortTag: cleanCohort,
+          })
+        : transitionSubscriptionState(targetUser, 'activate_pro', {
+            activePaidCount,
+            interval,
+            nowIso,
+            paymentProvider: safeProcessor === 'admin_grant' ? 'paypal_ppcp' : safeProcessor,
+            externalCustomerId: externalCustomerId ? sanitizeText(externalCustomerId, 96) : undefined,
+            externalSubscriptionId: externalSubscriptionId ? sanitizeText(externalSubscriptionId, 96) : undefined,
+            cohortTag: cleanCohort,
+          });
+
+    let useFreeMonth = false;
+    if (plan === 'pro' && redeemFreeMonth && (transition.user.bankedFreeMonths ?? 0) >= 1 && interval === 'monthly') {
+      transition.user.bankedFreeMonths = Math.max(0, (transition.user.bankedFreeMonths ?? 1) - 1);
+      useFreeMonth = true;
+    }
+
+    const updatedUser: RegisteredUserRecord = {
+      ...transition.user,
+      acquisitionSource: cleanSource,
+      cohortTag: cleanCohort,
+      referredBy: cleanRef || targetUser.referredBy,
+    };
+    await persistenceStore.upsertUser(updatedUser);
+
+    const lockedRate = plan === 'vip_lifetime' ? 0 : updatedUser.lockedPlanPrice ?? getPublicPricingSnapshot(activePaidCount).proMonthlyUsd;
+    const charge =
+      plan === 'vip_lifetime'
+        ? { grossUsd: 0, billingInterval: 'monthly' as const, appliedFreeMonth: false }
+        : calculateSubscriptionChargeUsd({
+            monthlyRateUsd: lockedRate,
+            interval,
+            discountPct,
+            redeemFreeMonth: useFreeMonth,
+          });
+
+    const finalGross = charge.grossUsd;
+    const feePct = safeProcessor === 'paypal' || safeProcessor === 'paypal_legacy' ? 0.0349 : 0.0289;
+    const feeFixed = safeProcessor === 'paypal' || safeProcessor === 'paypal_legacy' ? 0.49 : 0.29;
+    const feeUsd = Number((finalGross > 0 ? finalGross * feePct + feeFixed : 0).toFixed(2));
     const netUsd = Number(Math.max(0, finalGross - feeUsd).toFixed(2));
-    const status = isTrial ? 'trial' : 'paid';
-    const normalizedEmail = requestedEmail;
+    const status: LedgerTransaction['status'] = 'paid';
     const transactionId = `TXN-${safeProcessor.toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
+    const invoiceNumber = `INV-${new Date().getUTCFullYear()}-${Date.now().toString(36).toUpperCase()}`;
+    const planLabel =
+      plan === 'vip_lifetime'
+        ? 'Admin VIP Lifetime Comp ($0)'
+        : interval === 'annual'
+          ? `Prob8 Pro Annual ($${lockedRate.toFixed(0)}/mo × 10 — 2 mo free)`
+          : `Prob8 Pro ($${lockedRate.toFixed(0)}/mo)`;
 
     await persistenceStore.appendLedgerTransaction({
       id: transactionId,
-      date: new Date().toISOString(),
-      userId: userId || session.userId || 'member',
-      userEmail: normalizedEmail,
-      plan: plan === 'vip_lifetime' ? 'Prob8 Lifetime ($699)' : 'Prob8 Pro ($79/mo)',
-      processor: safeProcessor,
-      promoCode: promoCode ? String(promoCode).trim().toUpperCase() : undefined,
+      transactionId,
+      date: nowIso,
+      userId: updatedUser.id,
+      userEmail: requestedEmail,
+      plan: planLabel,
+      processor: plan === 'vip_lifetime' ? 'admin_grant' : safeProcessor,
+      promoCode: cleanPromo,
       grossUsd: finalGross,
       feeUsd,
       netUsd,
       status,
-      affiliateCode: affiliateCode ? String(affiliateCode).trim() : undefined,
+      affiliateCode: cleanRef,
+      cohortTag: cleanCohort,
+      billingCycleNumber: 1,
     });
 
-    if (status === 'paid' && finalGross > 0) {
+    await persistenceStore.recordBillingInvoiceWebhookAndEmail({
+      invoice: {
+        invoiceNumber,
+        userEmail: requestedEmail,
+        planLabel,
+        cohortTag: cleanCohort,
+        lockedPlanPrice: lockedRate,
+        totalUsd: finalGross,
+        stateCode: updatedUser.homeState,
+        status: 'paid',
+      },
+      email: {
+        recipientEmail: requestedEmail,
+        subject: `Prob8 Receipt ${invoiceNumber}`,
+        textBody: `Thank you for subscribing to ${planLabel}. Locked rate: $${lockedRate.toFixed(2)}/mo. Total charged today: $${finalGross.toFixed(2)}.`,
+        category: 'billing_receipt',
+      },
+    });
+
+    if (finalGross > 0) {
+      if (plan === 'pro' && targetUser.subscriptionTier === 'free') {
+        await creditReferrerPaidConversion(updatedUser, activePaidCount, req);
+      }
       const paidCount = await persistenceStore.getActivePaidSubscriberCount();
       const autoWake = evaluateDormantAutoResume(syncState, paidCount);
       if (autoWake.resumedNow) {
@@ -1878,34 +2049,429 @@ export function createProb8App(): Express {
       resourceType: 'payment_transaction',
       resourceId: transactionId,
       ipAddress: getClientIp(req),
-      details: { plan, processor: safeProcessor, grossUsd: finalGross, status },
+      details: {
+        plan,
+        interval,
+        processor: safeProcessor,
+        lockedPlanPrice: lockedRate,
+        cohortTag: cleanCohort,
+        grossUsd: finalGross,
+        appliedFreeMonth: charge.appliedFreeMonth,
+        invoiceNumber,
+      },
     });
 
     res.json({
       ok: true,
       transactionId,
+      invoiceNumber,
       processor: safeProcessor,
       plan,
-      userEmail: normalizedEmail,
-      promoCode: promoCode ? String(promoCode).trim().toUpperCase() : undefined,
-      affiliateCode: affiliateCode ? String(affiliateCode).trim() : undefined,
+      billingInterval: interval,
+      lockedPlanPrice: lockedRate,
+      cohortTag: cleanCohort,
+      appliedFreeMonth: charge.appliedFreeMonth,
+      bankedFreeMonths: updatedUser.bankedFreeMonths ?? 0,
+      userEmail: requestedEmail,
+      promoCode: cleanPromo,
+      affiliateCode: cleanRef,
       grossUsd: finalGross,
       status,
-      processedAt: new Date().toISOString(),
+      processedAt: nowIso,
+      user: sanitizeUserForClient(updatedUser),
     });
   });
 
-  // Verified Merchant Payment Webhook Receiver
+  // Self-Service Subscription Lifecycle Actions (Cancel / Downgrade / Pause / Resume / Manual Redeem Free Month)
+  app.post('/api/billing/subscription/action', checkoutRateLimiter, async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const { action, reason, pauseDays } = (req.body || {}) as {
+      action?: string;
+      reason?: string;
+      pauseDays?: number;
+    };
+    const allowedActions: SubscriptionActionType[] = [
+      'cancel',
+      'downgrade',
+      'pause',
+      'resume',
+      'redeem_free_month',
+    ];
+    if (!action || !allowedActions.includes(action as SubscriptionActionType)) {
+      res.status(400).json({ ok: false, error: 'Invalid subscription action.' });
+      return;
+    }
+    const users = await persistenceStore.getUsers();
+    const user = users.find((u) => u.email.toLowerCase() === session.email.toLowerCase());
+    if (!user) {
+      res.status(404).json({ ok: false, error: 'Account not found.' });
+      return;
+    }
+    if (user.isAdmin && (action === 'cancel' || action === 'downgrade')) {
+      res.status(400).json({ ok: false, error: 'Founder admin account cannot self-cancel.' });
+      return;
+    }
+    const activePaidCount = await persistenceStore.getActivePaidSubscriberCount();
+    const result = transitionSubscriptionState(user, action as SubscriptionActionType, {
+      activePaidCount,
+      reason: reason ? sanitizeText(reason, 240) : undefined,
+      pauseDays: typeof pauseDays === 'number' ? pauseDays : undefined,
+    });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error });
+      return;
+    }
+    await persistenceStore.upsertUser(result.user);
+    if (result.emailNotice) {
+      await persistenceStore.recordBillingInvoiceWebhookAndEmail({
+        email: {
+          recipientEmail: user.email,
+          ...result.emailNotice,
+        },
+      });
+    }
+    securityEngine.appendAuditLog({
+      actorEmail: session.email,
+      actorRole: session.role,
+      action: `billing.subscription_${action}`,
+      resourceType: 'user_account',
+      resourceId: user.id,
+      ipAddress: getClientIp(req),
+      details: {
+        reason: reason || null,
+        nextChargeUsd: result.nextChargeUsd,
+        billingStatus: result.user.billingStatus,
+        bankedFreeMonths: result.user.bankedFreeMonths ?? 0,
+      },
+    });
+    res.json({
+      ok: true,
+      action,
+      nextChargeUsd: result.nextChargeUsd,
+      user: sanitizeUserForClient(result.user),
+    });
+  });
+
+  // Billing Invoices List & Real PDF Invoice Download (pdf-lib)
+  app.get('/api/billing/invoices', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    const invoices = await persistenceStore.getBillingInvoicesForEmail(session.email, isAdmin && req.query.scope === 'all');
+    res.json({ ok: true, invoices });
+  });
+
+  app.get('/api/billing/invoices/:invoiceNumber/pdf', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const invNum = sanitizeText(req.params.invoiceNumber || '', 64);
+    const invoice = await persistenceStore.getBillingInvoiceByNumber(invNum);
+    if (!invoice) {
+      res.status(404).json({ ok: false, error: 'Invoice not found.' });
+      return;
+    }
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    if (!isAdmin && invoice.userEmail.toLowerCase() !== session.email.toLowerCase()) {
+      res.status(403).json({ ok: false, error: 'Access denied to this invoice.' });
+      return;
+    }
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage([612, 792]);
+    const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+    const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    page.drawText('PROB8 — SUBSCRIPTION INVOICE', { x: 50, y: 720, size: 18, font: bold, color: rgb(0.03, 0.06, 0.11) });
+    page.drawText(`Invoice #: ${invoice.invoiceNumber}`, { x: 50, y: 690, size: 11, font: regular });
+    page.drawText(`Issued At: ${invoice.issuedAt.slice(0, 10)}`, { x: 50, y: 672, size: 11, font: regular });
+    page.drawText(`Account: ${invoice.userEmail}`, { x: 50, y: 654, size: 11, font: regular });
+    page.drawText(`Plan: ${invoice.planLabel}`, { x: 50, y: 620, size: 12, font: bold });
+    page.drawText(`Locked Monthly Rate: $${Number(invoice.lockedPlanPrice).toFixed(2)}`, { x: 50, y: 600, size: 11, font: regular });
+    page.drawText(`Cohort Tag: ${invoice.cohortTag}`, { x: 50, y: 582, size: 11, font: regular });
+    page.drawText(`Status: ${invoice.status.toUpperCase()}`, { x: 50, y: 564, size: 11, font: regular });
+    page.drawText(`Total Paid: $${Number(invoice.totalUsd).toFixed(2)} USD`, { x: 50, y: 525, size: 14, font: bold, color: rgb(0.04, 0.42, 0.34) });
+    const bytes = await pdfDoc.save();
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${invoice.invoiceNumber}.pdf"`);
+    res.send(Buffer.from(bytes));
+  });
+
+  // Founder-Admin-Only Tier Toggle (vip_lifetime / pro / free — Zero Lifetime Codes)
+  app.post('/api/admin/users/:userId/tier', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const targetId = sanitizeText(req.params.userId || '', 96);
+    const { tier, cohortTag } = (req.body || {}) as { tier?: SubscriptionTier; cohortTag?: string };
+    if (tier !== 'free' && tier !== 'pro' && tier !== 'vip_lifetime') {
+      res.status(400).json({ ok: false, error: 'tier must be free, pro, or vip_lifetime.' });
+      return;
+    }
+    const users = await persistenceStore.getUsers();
+    const user = users.find((u) => u.id === targetId || u.email.toLowerCase() === targetId.toLowerCase());
+    if (!user) {
+      res.status(404).json({ ok: false, error: 'User not found.' });
+      return;
+    }
+    const activePaidCount = await persistenceStore.getActivePaidSubscriberCount();
+    const result =
+      tier === 'vip_lifetime'
+        ? transitionSubscriptionState(user, 'admin_set_vip_lifetime', { activePaidCount })
+        : tier === 'pro'
+          ? transitionSubscriptionState(user, 'activate_pro', {
+              activePaidCount,
+              paymentProvider: 'admin_grant',
+              cohortTag: cohortTag || user.cohortTag,
+            })
+          : transitionSubscriptionState(user, 'downgrade', { activePaidCount, reason: 'admin_tier_reset' });
+    await persistenceStore.upsertUser(result.user);
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.user_tier_toggled',
+      resourceType: 'user_account',
+      resourceId: user.id,
+      ipAddress: getClientIp(req),
+      details: { targetEmail: user.email, previousTier: user.subscriptionTier, newTier: tier, compUsd: tier === 'vip_lifetime' ? 0 : null },
+    });
+    res.json({ ok: true, user: sanitizeUserForClient(result.user) });
+  });
+
+  async function creditReferrerPaidConversion(
+    referredUser: RegisteredUserRecord,
+    activePaidCount: number,
+    req: Request
+  ): Promise<void> {
+    const refToken = (referredUser.referredBy || '').trim();
+    const refAffId = (referredUser.referredByAffiliateId || '').trim();
+    if (!refToken && !refAffId) return;
+    const allUsers = await persistenceStore.getUsers();
+    const allAffiliates = await persistenceStore.getAffiliates();
+    const matchedAff = refAffId
+      ? allAffiliates.find((a) => a.id === refAffId || toDeterministicUuid(a.id) === refAffId)
+      : allAffiliates.find((a) => a.referralCode.toUpperCase() === refToken.toUpperCase());
+    const referrer = allUsers.find((u) => {
+      if (u.email.toLowerCase() === referredUser.email.toLowerCase()) return false;
+      if (refToken && u.partnerHandle && u.partnerHandle.toLowerCase() === refToken.toLowerCase()) return true;
+      if (refToken && u.id === refToken) return true;
+      if (matchedAff && u.email.toLowerCase() === matchedAff.partnerEmail.toLowerCase()) return true;
+      return false;
+    });
+    if (!referrer) return;
+    const credit = transitionSubscriptionState(referrer, 'grant_referral_credit', { activePaidCount });
+    if (!credit.ok) return;
+    await persistenceStore.upsertUser(credit.user);
+    if ((credit.user.bankedFreeMonths ?? 0) > (referrer.bankedFreeMonths ?? 0)) {
+      await persistenceStore.recordBillingInvoiceWebhookAndEmail({
+        email: {
+          recipientEmail: referrer.email,
+          subject: 'You Earned 1 Banked Free Month Credit (Refer 3 = Free Month)',
+          textBody: `Your 3rd paid referral converted! You now have ${credit.user.bankedFreeMonths} banked Free Month credit(s). Redeem manually anytime in Settings → Subscription for $0 on your next cycle.`,
+          category: 'billing_credit',
+        },
+      });
+    } else if (credit.emailNotice) {
+      await persistenceStore.recordBillingInvoiceWebhookAndEmail({
+        email: { recipientEmail: referrer.email, ...credit.emailNotice },
+      });
+    }
+    securityEngine.appendAuditLog({
+      actorEmail: referredUser.email,
+      actorRole: 'system',
+      action: 'billing.refer3_credit_updated',
+      resourceType: 'user_account',
+      resourceId: referrer.id,
+      ipAddress: getClientIp(req),
+      details: {
+        referredEmail: referredUser.email,
+        paidReferralsCount: credit.user.paidReferralsCount ?? 0,
+        bankedFreeMonths: credit.user.bankedFreeMonths ?? 0,
+      },
+    });
+  }
+
+  async function runDunningTick(req: Request, actorEmail: string, actorRole: string) {
+    const users = await persistenceStore.getUsers();
+    const activePaidCount = await persistenceStore.getActivePaidSubscriberCount();
+    const nowMs = Date.now();
+    let processed = 0;
+    let cancelled = 0;
+    for (const u of users) {
+      if (u.billingStatus !== 'past_due') continue;
+      if (u.dunningNextRetryAt && Date.parse(u.dunningNextRetryAt) > nowMs) continue;
+      const r = transitionSubscriptionState(u, 'record_payment_failed', { activePaidCount });
+      await persistenceStore.upsertUser(r.user);
+      if (r.emailNotice) {
+        await persistenceStore.recordBillingInvoiceWebhookAndEmail({
+          email: { recipientEmail: u.email, ...r.emailNotice },
+        });
+      }
+      processed++;
+      if (r.dunningExhausted) cancelled++;
+    }
+    securityEngine.appendAuditLog({
+      actorEmail,
+      actorRole,
+      action: 'admin.billing_dunning_tick',
+      resourceType: 'billing_dunning',
+      ipAddress: getClientIp(req),
+      details: { processed, cancelled },
+    });
+    return { processed, cancelled };
+  }
+
+  // Founder-Admin 14-Day Failed-Card Dunning Retry Processor
+  app.post('/api/admin/billing/dunning-tick', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const result = await runDunningTick(req, FOUNDER_ADMIN_EMAIL, 'founder_admin');
+    res.json({ ok: true, ...result });
+  });
+
+  // CRON_SECRET-Authenticated Automated 14-Day Failed-Card Dunning Processor
+  app.post('/api/cron/billing-dunning', async (req: Request, res: Response) => {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const authHeader = String(req.headers.authorization || '').trim();
+    const expected = cronSecret ? `Bearer ${cronSecret}` : '';
+    const hasValidCron = Boolean(
+      cronSecret &&
+        authHeader.length === expected.length &&
+        crypto.timingSafeEqual(Buffer.from(authHeader), Buffer.from(expected))
+    );
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    if (!hasValidCron && !isAdmin) {
+      res.status(403).json({ ok: false, error: 'Founder admin or CRON_SECRET authorization required.' });
+      return;
+    }
+    const result = await runDunningTick(
+      req,
+      hasValidCron ? 'cron:billing-dunning' : FOUNDER_ADMIN_EMAIL,
+      hasValidCron ? 'system' : 'founder_admin'
+    );
+    res.json({ ok: true, ...result });
+  });
+
+  // Real Search Telemetry Summary (replaces fabricated dailySearches formula)
+  app.get('/api/admin/telemetry/search-summary', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const summary = await persistenceStore.getSearchTelemetrySummary();
+    res.json({ ok: true, ...summary });
+  });
+
+  // Zero-Custody Multi-Processor Gateway Info & State Sales-Tax Nexus Tracker (§8.2)
+  app.get('/api/billing/processors', async (req: Request, res: Response) => {
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    const base = {
+      ok: true,
+      custodyMode: 'zero_custody_hosted',
+      rawCardOrBankStorage: false,
+      ppcpFeeSchedule: PPCP_FEE_SCHEDULE,
+      adapters: SUPPORTED_GATEWAY_ADAPTERS,
+    };
+    if (!isAdmin) {
+      res.json(base);
+      return;
+    }
+    const [txns, users] = await Promise.all([
+      persistenceStore.getLedgerTransactions(),
+      persistenceStore.getUsers(),
+    ]);
+    res.json({
+      ...base,
+      stateSalesTaxNexus: calculateStateSalesTaxNexus(txns, users),
+    });
+  });
+
+  // Admin Isolated Acquisition Cohort Earnout Report (§8.2)
+  app.get('/api/admin/billing/cohorts/:cohortTag/earnout', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const cohortTag = sanitizeText(req.params.cohortTag || 'organic', 64).toLowerCase();
+    const earnoutSharePct = Math.max(0, Math.min(100, Number(req.query.sharePct || 20) || 20));
+    const txns = await persistenceStore.getLedgerTransactions();
+    res.json({
+      ok: true,
+      ...calculateCohortEarnoutSummary(txns, cohortTag, earnoutSharePct),
+    });
+  });
+
+  // Processor-Agnostic Affiliate Commission State Ledger (§8.2: pending -> approved -> paid -> reversed)
+  app.get('/api/admin/billing/commission-ledger', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const entries = await persistenceStore.getCommissionLedger();
+    res.json({ ok: true, entries });
+  });
+
+  app.post('/api/admin/billing/commission-ledger/:id/status', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const id = sanitizeText(req.params.id || '', 96);
+    const { status: nextStatus } = (req.body || {}) as {
+      status?: 'pending' | 'approved' | 'paid' | 'reversed';
+    };
+    if (!nextStatus || !['pending', 'approved', 'paid', 'reversed'].includes(nextStatus)) {
+      res.status(400).json({ ok: false, error: 'Valid commission status required.' });
+      return;
+    }
+    const all = await persistenceStore.getCommissionLedger();
+    const current = all.find((c) => c.id === id || toDeterministicUuid(c.id) === id);
+    if (!current) {
+      res.status(404).json({ ok: false, error: 'Commission ledger entry not found.' });
+      return;
+    }
+    if (!canTransitionCommissionStatus(current.commissionStatus, nextStatus)) {
+      res.status(409).json({
+        ok: false,
+        error: `Invalid commission transition: ${current.commissionStatus} -> ${nextStatus}.`,
+      });
+      return;
+    }
+    const updated = await persistenceStore.updateCommissionStatus(current.id, nextStatus);
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'billing.commission_status_updated',
+      resourceType: 'affiliate_commission_ledger',
+      resourceId: current.id,
+      ipAddress: getClientIp(req),
+      details: { previousStatus: current.commissionStatus, nextStatus, externalTransactionId: current.externalTransactionId },
+    });
+    res.json({ ok: true, entry: updated });
+  });
+
+  // Verified Zero-Custody Multi-Processor Payment Webhook Receiver with Strict Idempotency (§8.2)
   app.post('/api/webhooks/payments', async (req: Request, res: Response) => {
     const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET?.trim();
     if (!webhookSecret && (process.env.VERCEL || process.env.NODE_ENV === 'production' || isPostgresConfigured())) {
       res.status(503).json({ ok: false, error: 'Payment webhook secret not configured on server.' });
       return;
     }
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody || Buffer.from(JSON.stringify(req.body || {}));
     if (webhookSecret) {
-      const rawBody = (req as Request & { rawBody?: Buffer }).rawBody || Buffer.from(JSON.stringify(req.body || {}));
       const suppliedSig = String(
         req.headers['x-prob8-signature'] ||
+          req.headers['paypal-transmission-sig'] ||
           req.headers['paddle-signature'] ||
           req.headers['webhook-signature'] ||
           req.headers['x-square-hmacsha256-signature'] ||
@@ -1920,66 +2486,172 @@ export function createProb8App(): Express {
       }
     }
 
-    const body = (req.body || {}) as {
-      processor?: string;
-      eventType?: string;
-      userEmail?: string;
-      plan?: string;
-      grossUsd?: number;
-      affiliateCode?: string;
-      externalOrderId?: string;
-    };
-    const email = sanitizeEmail(body.userEmail);
-    if (!email) {
-      res.status(400).json({ ok: false, error: 'Webhook payload missing valid userEmail.' });
+    // PCI Zero-Custody Enforcement: reject any payload carrying raw PAN/CVV/bank fields
+    if (hasRawCardOrBankData(req.body)) {
+      res.status(400).json({ ok: false, error: 'Zero-custody policy violation: raw card or bank details are prohibited.' });
       return;
     }
 
-    const status = String(body.eventType || '').toLowerCase().includes('refund') ? 'refunded' : 'paid';
-    const gross = Number(body.grossUsd || 0);
-    const allowed = ['paypal', 'polar', 'creem', 'paddle', 'fastspring', 'dodo', 'square', 'authorizenet'];
-    const proc = (allowed.includes(String(body.processor)) ? String(body.processor) : 'paypal') as LedgerTransaction['processor'];
+    const normalized = normalizeGatewayWebhook((req.body || {}) as Record<string, unknown>);
+    if (!normalized) {
+      res.status(400).json({ ok: false, error: 'Webhook payload missing transactionId or valid userEmail.' });
+      return;
+    }
 
-    const cleanPlanRaw = sanitizeText(body.plan || 'pro', 32).toLowerCase();
-    const mappedPlan: LedgerTransaction['plan'] = cleanPlanRaw.includes('lifetime') || cleanPlanRaw.includes('699')
-      ? 'Prob8 Lifetime ($699)'
-      : cleanPlanRaw.includes('grant')
-        ? 'Admin Free Lifetime Grant'
-        : 'Prob8 Pro ($79/mo)';
+    // Strict Idempotency Lock: UNIQUE (payment_provider, transaction_id) BEFORE any ledger/affiliate mutation
+    const duplicate = await persistenceStore.hasProcessedWebhook(
+      normalized.paymentProvider,
+      normalized.transactionId
+    );
+    if (duplicate) {
+      res.status(200).json({
+        ok: true,
+        ignoredDuplicate: true,
+        paymentProvider: normalized.paymentProvider,
+        transactionId: normalized.transactionId,
+      });
+      return;
+    }
 
-    const txnId = `WH-${Date.now().toString(36).toUpperCase()}`;
-    await persistenceStore.appendLedgerTransaction({
-      id: txnId,
-      date: new Date().toISOString(),
-      userId: 'webhook',
-      userEmail: email,
-      plan: mappedPlan,
-      processor: proc,
-      grossUsd: Number.isFinite(gross) ? Number(gross.toFixed(2)) : 0,
-      feeUsd: 0,
-      netUsd: Number.isFinite(gross) ? Number(gross.toFixed(2)) : 0,
-      status,
-      affiliateCode: body.affiliateCode ? sanitizeText(body.affiliateCode, 40) : undefined,
-      externalOrderId: body.externalOrderId ? sanitizeText(body.externalOrderId, 80) : undefined,
+    const nowIso = new Date().toISOString();
+    const payloadSha256 = crypto.createHash('sha256').update(rawBody).digest('hex');
+    const [users, affiliates, activePaidCount] = await Promise.all([
+      persistenceStore.getUsers(),
+      persistenceStore.getAffiliates(),
+      persistenceStore.getActivePaidSubscriberCount(),
+    ]);
+    const matchedUser = users.find((u) => u.email.toLowerCase() === normalized.userEmail);
+    const cohortTag = (
+      normalized.cohortTag ||
+      matchedUser?.cohortTag ||
+      matchedUser?.acquisitionSource ||
+      'organic'
+    ).toLowerCase();
+
+    await persistenceStore.recordBillingInvoiceWebhookAndEmail({
+      webhook: {
+        id: `wh_${normalized.paymentProvider}_${normalized.transactionId}`,
+        paymentProvider: normalized.paymentProvider,
+        transactionId: normalized.transactionId,
+        eventType: normalized.eventType,
+        externalCustomerId: matchedUser?.externalCustomerId,
+        userId: matchedUser?.id,
+        cohortTag,
+        payloadSha256,
+        processingStatus: 'processed',
+        processedAt: nowIso,
+        createdAt: nowIso,
+      },
     });
-    if (status === 'paid' && Number.isFinite(gross) && gross > 0) {
-      const paidCount = await persistenceStore.getActivePaidSubscriberCount();
-      const autoWake = evaluateDormantAutoResume(syncState, paidCount);
+
+    if (normalized.eventType === 'payment.refunded') {
+      const reversedCount = await persistenceStore.reverseCommissionByExternalTxn(
+        normalized.paymentProvider,
+        normalized.transactionId
+      );
+      securityEngine.appendAuditLog({
+        actorEmail: normalized.userEmail,
+        actorRole: 'webhook',
+        action: 'billing.webhook_refund_reversed',
+        resourceType: 'webhook_event',
+        resourceId: normalized.transactionId,
+        ipAddress: getClientIp(req),
+        details: { paymentProvider: normalized.paymentProvider, reversedCount, cohortTag },
+      });
+      res.json({ ok: true, recordedStatus: 'refunded', reversedCommissions: reversedCount });
+      return;
+    }
+
+    const chargedUsd =
+      normalized.grossUsd !== undefined
+        ? normalized.grossUsd
+        : matchedUser
+          ? resolveRenewalChargeUsd(matchedUser, activePaidCount)
+          : 0;
+    const netUsd = Number(Math.max(0, chargedUsd - normalized.feeUsd).toFixed(2));
+    const refCode = normalized.affiliateCode || matchedUser?.referredBy;
+    const affMatch = refCode
+      ? affiliates.find((a) => a.referralCode.toUpperCase() === refCode.toUpperCase())
+      : undefined;
+    const commissionEntry =
+      (matchedUser?.referredByAffiliateId || affMatch?.id) && refCode
+        ? buildProcessorAgnosticCommissionEntry({
+            id: `comm_${normalized.paymentProvider}_${normalized.transactionId}`,
+            affiliateId: matchedUser?.referredByAffiliateId || affMatch!.id,
+            affiliateCode: refCode.toUpperCase(),
+            referredUserId: matchedUser?.id || toDeterministicUuid(normalized.userEmail),
+            paymentProvider: normalized.paymentProvider,
+            externalTransactionId: normalized.transactionId,
+            cohortTag,
+            billingCycleNumber: normalized.billingCycleNumber,
+            grossUsd: chargedUsd,
+            affiliateActivePaidCount: affMatch?.activeProConversions ?? 0,
+            paidAtIso: nowIso,
+          })
+        : null;
+
+    await persistenceStore.appendLedgerTransaction({
+      id: `TXN-${normalized.transactionId}`,
+      transactionId: normalized.transactionId,
+      date: nowIso,
+      userId: matchedUser?.id || 'webhook',
+      userEmail: normalized.userEmail,
+      plan: `Prob8 Pro ($${chargedUsd.toFixed(2)})`,
+      processor: normalized.paymentProvider,
+      grossUsd: chargedUsd,
+      feeUsd: normalized.feeUsd,
+      netUsd,
+      status: 'paid',
+      affiliateId: commissionEntry?.affiliateId,
+      affiliateCode: refCode,
+      commissionStatus: commissionEntry ? commissionEntry.commissionStatus : 'none',
+      commissionUsd: commissionEntry ? commissionEntry.commissionUsd : 0,
+      cohortTag,
+      billingCycleNumber: normalized.billingCycleNumber,
+      externalOrderId: normalized.transactionId,
+    });
+
+    if (commissionEntry) {
+      await persistenceStore.recordAffiliateAttributionAndCommission({ commission: commissionEntry });
+    }
+
+    if (chargedUsd > 0) {
+      if (matchedUser && normalized.billingCycleNumber === 1) {
+        await creditReferrerPaidConversion(matchedUser, activePaidCount, req);
+      }
+      const updatedPaidCount = await persistenceStore.getActivePaidSubscriberCount();
+      const autoWake = evaluateDormantAutoResume(syncState, updatedPaidCount);
       if (autoWake.resumedNow) {
         await persistenceStore.persistSyncState();
       }
     }
+
     securityEngine.appendAuditLog({
-      actorEmail: email,
+      actorEmail: normalized.userEmail,
       actorRole: 'webhook',
       action: 'billing.webhook_received',
       resourceType: 'payment_transaction',
-      resourceId: txnId,
+      resourceId: normalized.transactionId,
       ipAddress: getClientIp(req),
-      details: { processor: proc, status, grossUsd: gross },
+      details: {
+        processor: normalized.paymentProvider,
+        cohortTag,
+        grossUsd: chargedUsd,
+        feeUsd: normalized.feeUsd,
+        commissionUsd: commissionEntry?.commissionUsd ?? 0,
+      },
     });
 
-    res.json({ ok: true, recordedStatus: status });
+    res.json({
+      ok: true,
+      ignoredDuplicate: false,
+      recordedStatus: 'paid',
+      paymentProvider: normalized.paymentProvider,
+      transactionId: normalized.transactionId,
+      cohortTag,
+      grossUsd: chargedUsd,
+      commissionCreated: Boolean(commissionEntry),
+    });
   });
 
   // Universal Custom Integration & Webhook Test Dispatcher (with SSRF protection)
@@ -2211,6 +2883,39 @@ export function createProb8App(): Express {
       portalCount: portals.length,
       portals,
     });
+  });
+
+  app.post('/api/county-sync/retry-adapter', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    if (!session || !(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      stateCode?: string;
+      countyName?: string;
+      timezone?: 'ET' | 'CT' | 'MT' | 'PT' | 'ALL';
+    };
+    const stateCode = body.stateCode ? sanitizeText(body.stateCode, 2).toUpperCase() : undefined;
+    const countyName = body.countyName ? sanitizeText(body.countyName, 80) : undefined;
+    const safeTz = body.timezone && ['ET', 'CT', 'MT', 'PT'].includes(body.timezone) ? body.timezone : 'ALL';
+    const label = countyName && stateCode
+      ? `Admin Adapter Retry: ${countyName}, ${stateCode}`
+      : stateCode
+        ? `Admin State Retry: ${stateCode}`
+        : `Admin Timezone Retry: ${safeTz}`;
+    const result = await runCourthouseSyncAndPurge(label, { timezone: safeTz, forceEvenIfPaused: true });
+    securityEngine.appendAuditLog({
+      actorEmail: session.email,
+      actorRole: session.role,
+      action: 'county_sync.adapter_retry',
+      resourceType: 'county_adapter',
+      resourceId: stateCode && countyName ? `${stateCode}:${countyName}` : safeTz,
+      ipAddress: getClientIp(req),
+      stateCode,
+      details: { stateCode, countyName, timezone: safeTz },
+    });
+    res.json({ ok: true, label, result });
   });
 
   app.post('/api/county-sync/delta-diff', async (req: Request, res: Response) => {
@@ -2581,6 +3286,10 @@ export function createProb8App(): Express {
       res.status(400).json({ ok: false, error: 'promoCodes array required.' });
       return;
     }
+    if (promoCodes.some((p) => isForbiddenLifetimePromoCode(p.code))) {
+      res.status(400).json({ ok: false, error: 'Zero Lifetime promo/discount codes are permitted. Assign vip_lifetime strictly via Admin User Directory.' });
+      return;
+    }
     const saved = await persistenceStore.savePromoCodes(promoCodes);
     securityEngine.appendAuditLog({
       actorEmail: FOUNDER_ADMIN_EMAIL,
@@ -2601,6 +3310,10 @@ export function createProb8App(): Express {
     const { promoCodes } = (req.body || {}) as { promoCodes?: PromoCode[] };
     if (!Array.isArray(promoCodes)) {
       res.status(400).json({ ok: false, error: 'promoCodes array required.' });
+      return;
+    }
+    if (promoCodes.some((p) => isForbiddenLifetimePromoCode(p.code))) {
+      res.status(400).json({ ok: false, error: 'Zero Lifetime promo/discount codes are permitted. Assign vip_lifetime strictly via Admin User Directory.' });
       return;
     }
     const saved = await persistenceStore.savePromoCodes(promoCodes);
@@ -3791,10 +4504,135 @@ export function createProb8App(): Express {
     res.json({ ok: true, report });
   });
 
+  app.get('/api/admin/vaults/graph', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const scopeRaw = String(req.query.scope || '').trim();
+    const allowedScopes = new Set(['properties', 'users', 'affiliates', 'admin', 'maps', 'system']);
+    const scope = allowedScopes.has(scopeRaw) ? scopeRaw : undefined;
+    const rawNodes = persistenceStore.getBrainVaultNodes(scope).slice(0, 400);
+    const idByPath = new Set(rawNodes.map((n) => n.vaultPath));
+    const nodes = rawNodes.map((n) => ({
+      id: n.vaultPath,
+      title: n.title,
+      vaultScope: n.vaultScope,
+      nodeType: n.nodeType,
+      summary: n.summary || '',
+      stateCode: n.stateCode || '',
+      countyName: n.countyName || '',
+      tags: n.tags || [],
+      wikilinks: n.wikilinks || [],
+      lintStatus: n.lintStatus || 'ok',
+    }));
+    const links: Array<{ source: string; target: string; type: string }> = [];
+    const seen = new Set<string>();
+    for (const n of rawNodes) {
+      for (const target of n.wikilinks || []) {
+        if (!idByPath.has(target) || target === n.vaultPath) continue;
+        const key = `${n.vaultPath}->${target}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        links.push({ source: n.vaultPath, target, type: 'wikilink' });
+      }
+    }
+    const byScope: Record<string, number> = {};
+    for (const n of rawNodes) {
+      byScope[n.vaultScope] = (byScope[n.vaultScope] || 0) + 1;
+    }
+    res.json({
+      ok: true,
+      nodes,
+      links,
+      stats: {
+        totalNodes: nodes.length,
+        totalLinks: links.length,
+        byScope,
+      },
+    });
+  });
+
   // ---------------------------------------------------------------------------
   // §5.3 Cursor-Resilient Notifications & Web Push (NO SMS/text alerts)
   // ---------------------------------------------------------------------------
   const pushSubscriptionsByEmail = new Map<string, Array<{ endpoint: string; keys?: Record<string, string> }>>();
+  interface AdminBroadcastRecord {
+    id: string;
+    title: string;
+    message: string;
+    category: 'admin_broadcast' | 'security' | 'billing';
+    audience: 'all' | 'tier' | 'state';
+    targetTier?: 'free' | 'pro' | 'vip_lifetime';
+    targetState?: string;
+    recipientsCount: number;
+    pushAttempted: number;
+    pushDelivered: number;
+    pushFailed: number;
+    sentBy: string;
+    createdAt: string;
+  }
+  const adminBroadcastHistory: AdminBroadcastRecord[] = [];
+  let webPushConfiguredKey = '';
+
+  const deliverWebPushToEmail = async (
+    email: string,
+    payload: { title: string; body: string; tag?: string; url?: string }
+  ): Promise<{ attempted: number; delivered: number; failed: number }> => {
+    const key = email.toLowerCase();
+    const subs = pushSubscriptionsByEmail.get(key) || [];
+    if (subs.length === 0) return { attempted: 0, delivered: 0, failed: 0 };
+
+    const pair = await ensureVapidKeypairPg().catch(() => SERVER_VAPID_KEYS);
+    let vapidReady = false;
+    try {
+      if (pair.publicKey && pair.privateKey && pair.publicKey.length >= 60) {
+        if (webPushConfiguredKey !== pair.publicKey) {
+          const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:support@prob8.app';
+          webpush.setVapidDetails(subject, pair.publicKey, pair.privateKey);
+          webPushConfiguredKey = pair.publicKey;
+        }
+        vapidReady = true;
+      }
+    } catch {
+      vapidReady = false;
+    }
+
+    let attempted = 0;
+    let delivered = 0;
+    let failed = 0;
+    const keep: Array<{ endpoint: string; keys?: Record<string, string> }> = [];
+    for (const sub of subs) {
+      if (!sub.keys?.p256dh || !sub.keys?.auth || !vapidReady) {
+        keep.push(sub);
+        continue;
+      }
+      attempted += 1;
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+          },
+          JSON.stringify(payload)
+        );
+        delivered += 1;
+        keep.push(sub);
+      } catch (err) {
+        failed += 1;
+        const statusCode = (err as { statusCode?: number })?.statusCode;
+        if (statusCode !== 404 && statusCode !== 410) {
+          keep.push(sub);
+        }
+      }
+    }
+    if (keep.length === 0) {
+      pushSubscriptionsByEmail.delete(key);
+    } else {
+      pushSubscriptionsByEmail.set(key, keep);
+    }
+    return { attempted, delivered, failed };
+  };
 
   app.get('/api/notifications', async (req: Request, res: Response) => {
     const session = await getVerifiedSession(req);
@@ -3873,22 +4711,1193 @@ export function createProb8App(): Express {
       res.status(400).json({ ok: false, error: 'userEmail, title, and message required.' });
       return;
     }
+    const safeTitle = sanitizeText(body.title, 120);
+    const safeMessage = sanitizeText(body.message, 500);
     const created = await persistenceStore.addUserNotification({
       userId: userEmail,
       userEmail,
       propertyId: body.propertyId ? sanitizeText(body.propertyId, 80) : undefined,
       category: body.category || 'property_diff',
-      title: sanitizeText(body.title, 120),
-      message: sanitizeText(body.message, 500),
+      title: safeTitle,
+      message: safeMessage,
       highlightField: body.highlightField ? sanitizeText(body.highlightField, 80) : undefined,
     });
     broadcastSseEvent('notification', { userEmail, notification: created });
+    const pushStats = await deliverWebPushToEmail(userEmail, {
+      title: safeTitle,
+      body: safeMessage,
+      tag: created.category,
+      url: '/app',
+    });
     res.json({
       ok: true,
       notification: created,
-      channelsUsed: ['in_app_cursor', 'sse', 'web_push_ready', 'email_ready'],
+      pushStats,
+      channelsUsed: ['in_app_cursor', 'sse', 'web_push', 'email_ready'],
       smsSent: false,
     });
+  });
+
+  app.get('/api/admin/broadcasts', async (req: Request, res: Response) => {
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    if (!isAdmin) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    let subscribedEndpoints = 0;
+    for (const list of pushSubscriptionsByEmail.values()) {
+      subscribedEndpoints += list.length;
+    }
+    res.json({
+      ok: true,
+      broadcasts: adminBroadcastHistory.slice(0, 50),
+      subscribedEndpoints,
+      smsAlertsEnabled: false,
+    });
+  });
+
+  app.post('/api/admin/broadcast', async (req: Request, res: Response) => {
+    const session = await getVerifiedSession(req);
+    const isAdmin = await isVerifiedFounderAdmin(req);
+    if (!session || !isAdmin) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      title?: string;
+      message?: string;
+      category?: string;
+      audience?: string;
+      targetTier?: string;
+      targetState?: string;
+      sendWebPush?: boolean;
+    };
+    const title = sanitizeText(String(body.title || ''), 120).trim();
+    const message = sanitizeText(String(body.message || ''), 500).trim();
+    if (title.length < 3 || message.length < 5) {
+      res.status(400).json({ ok: false, error: 'Title (min 3 chars) and message (min 5 chars) are required.' });
+      return;
+    }
+    const category: AdminBroadcastRecord['category'] =
+      body.category === 'security' || body.category === 'billing' ? body.category : 'admin_broadcast';
+    const audience: AdminBroadcastRecord['audience'] =
+      body.audience === 'tier' || body.audience === 'state' ? body.audience : 'all';
+    const validTiers = new Set(['free', 'pro', 'vip_lifetime']);
+    const targetTier =
+      audience === 'tier' && typeof body.targetTier === 'string' && validTiers.has(body.targetTier)
+        ? (body.targetTier as 'free' | 'pro' | 'vip_lifetime')
+        : undefined;
+    const targetState =
+      audience === 'state' && typeof body.targetState === 'string'
+        ? sanitizeText(body.targetState, 2).toUpperCase()
+        : undefined;
+
+    if (audience === 'tier' && !targetTier) {
+      res.status(400).json({ ok: false, error: 'Valid targetTier (free, pro, vip_lifetime) is required.' });
+      return;
+    }
+    if (audience === 'state' && (!targetState || targetState.length !== 2)) {
+      res.status(400).json({ ok: false, error: 'Valid 2-letter targetState code is required.' });
+      return;
+    }
+
+    const allUsers = await persistenceStore.getUsers();
+    const recipients = allUsers.filter((u) => {
+      if (u.status === 'suspended') return false;
+      if (audience === 'tier') return u.subscriptionTier === targetTier;
+      if (audience === 'state') return (u.homeState || '').toUpperCase() === targetState;
+      return true;
+    });
+
+    let pushAttempted = 0;
+    let pushDelivered = 0;
+    let pushFailed = 0;
+    const sendPush = body.sendWebPush !== false;
+
+    for (const user of recipients) {
+      const email = user.email.toLowerCase();
+      const created = await persistenceStore.addUserNotification({
+        userId: email,
+        userEmail: email,
+        category,
+        title,
+        message,
+      });
+      broadcastSseEvent('notification', { userEmail: email, notification: created });
+      if (sendPush) {
+        const stats = await deliverWebPushToEmail(email, {
+          title,
+          body: message,
+          tag: `broadcast-${category}`,
+          url: '/app',
+        });
+        pushAttempted += stats.attempted;
+        pushDelivered += stats.delivered;
+        pushFailed += stats.failed;
+      }
+    }
+
+    const record: AdminBroadcastRecord = {
+      id: `bcast-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+      title,
+      message,
+      category,
+      audience,
+      targetTier,
+      targetState,
+      recipientsCount: recipients.length,
+      pushAttempted,
+      pushDelivered,
+      pushFailed,
+      sentBy: session.email,
+      createdAt: new Date().toISOString(),
+    };
+    adminBroadcastHistory.unshift(record);
+    if (adminBroadcastHistory.length > 100) adminBroadcastHistory.length = 100;
+
+    securityEngine.appendAuditLog({
+      actorEmail: session.email,
+      actorRole: session.role,
+      action: 'admin.broadcast_sent',
+      resourceType: 'broadcast',
+      resourceId: record.id,
+      ipAddress: getClientIp(req),
+      stateCode: targetState,
+      details: {
+        audience,
+        targetTier,
+        targetState,
+        category,
+        recipientsCount: record.recipientsCount,
+        pushAttempted,
+        pushDelivered,
+        pushFailed,
+      },
+    });
+
+    res.status(201).json({
+      ok: true,
+      broadcast: record,
+      smsSent: false,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // §9.4 Autonomous Staged Affiliate Paydays, OSINT Fraud Desk, Alerts, AI Proxy & Ops
+  // ---------------------------------------------------------------------------
+  interface PayoutEngineConfig {
+    cadence: 'biweekly' | 'monthly';
+    reviewWindowHours: number;
+    netMaturityDays: number;
+    updatedAt: string;
+  }
+  interface AdminAlertSettings {
+    webPushEnabled: boolean;
+    emailEnabled: boolean;
+    smsAlertsEnabled: false;
+    recipientEmail: string;
+    emergencyCategories: string[];
+    alertLoopActive: boolean;
+    activeIncident: {
+      id: string;
+      category: string;
+      title: string;
+      summary: string;
+      triggeredAt: string;
+      repeatCount: number;
+    } | null;
+    lastAlertSentAt: string | null;
+    acknowledgedAt: string | null;
+    updatedAt: string;
+  }
+  interface AdminAiConfigStored {
+    baseUrl: string;
+    modelId: string;
+    apiKey: string;
+    updatedAt: string;
+  }
+
+  let payoutEngineConfigMem: PayoutEngineConfig = {
+    cadence: 'biweekly',
+    reviewWindowHours: 48,
+    netMaturityDays: 30,
+    updatedAt: new Date().toISOString(),
+  };
+
+  let adminAlertSettingsMem: AdminAlertSettings = {
+    webPushEnabled: true,
+    emailEnabled: true,
+    smsAlertsEnabled: false,
+    recipientEmail: FOUNDER_ADMIN_EMAIL,
+    emergencyCategories: ['financial_anomaly', 'fraud_alert', 'mass_system_failure'],
+    alertLoopActive: false,
+    activeIncident: null,
+    lastAlertSentAt: null,
+    acknowledgedAt: null,
+    updatedAt: new Date().toISOString(),
+  };
+
+  let adminAiConfigMem: AdminAiConfigStored = {
+    baseUrl: process.env.ADMIN_AI_BASE_URL?.trim() || '',
+    modelId: process.env.ADMIN_AI_MODEL_ID?.trim() || 'llama3.1:8b',
+    apiKey: process.env.ADMIN_AI_API_KEY?.trim() || '',
+    updatedAt: new Date().toISOString(),
+  };
+
+  const loadPayoutEngineConfig = async (): Promise<PayoutEngineConfig> => {
+    if (isPostgresConfigured()) {
+      const saved = await getSystemSettingPg<PayoutEngineConfig>('payout_engine_config').catch(() => null);
+      if (saved) payoutEngineConfigMem = { ...payoutEngineConfigMem, ...saved, netMaturityDays: Math.max(30, Number(saved.netMaturityDays || 30)) };
+    }
+    return payoutEngineConfigMem;
+  };
+
+  const loadAdminAlertSettings = async (): Promise<AdminAlertSettings> => {
+    if (isPostgresConfigured()) {
+      const saved = await getSystemSettingPg<AdminAlertSettings>('admin_alert_settings').catch(() => null);
+      if (saved) {
+        adminAlertSettingsMem = {
+          ...adminAlertSettingsMem,
+          ...saved,
+          smsAlertsEnabled: false,
+        };
+      }
+    }
+    return adminAlertSettingsMem;
+  };
+
+  const saveAdminAlertSettings = async (next: AdminAlertSettings): Promise<AdminAlertSettings> => {
+    const normalized: AdminAlertSettings = {
+      ...next,
+      smsAlertsEnabled: false,
+      updatedAt: new Date().toISOString(),
+    };
+    adminAlertSettingsMem = normalized;
+    if (isPostgresConfigured()) {
+      await setSystemSettingPg('admin_alert_settings', normalized, { updatedBy: FOUNDER_ADMIN_EMAIL }).catch(() => null);
+    }
+    return normalized;
+  };
+
+  const loadAdminAiConfig = async (): Promise<AdminAiConfigStored> => {
+    if (isPostgresConfigured()) {
+      const saved = await getSystemSettingPg<AdminAiConfigStored>('admin_ai_config').catch(() => null);
+      if (saved) {
+        adminAiConfigMem = {
+          baseUrl: saved.baseUrl || '',
+          modelId: saved.modelId || 'llama3.1:8b',
+          apiKey: saved.apiKey || '',
+          updatedAt: saved.updatedAt || new Date().toISOString(),
+        };
+      }
+    }
+    return adminAiConfigMem;
+  };
+
+  const dispatchEmergencyAlert = async (settings: AdminAlertSettings, reasonLabel: string) => {
+    const inc = settings.activeIncident;
+    if (!inc) return;
+    const title = `[PROB8 EMERGENCY] ${inc.title}`;
+    const body = `${reasonLabel}: ${inc.summary} (Repeat #${inc.repeatCount})`;
+    if (settings.emailEnabled && settings.recipientEmail) {
+      await persistenceStore.enqueueEmailOutbox({
+        recipientEmail: settings.recipientEmail,
+        subject: title,
+        textBody: body,
+        category: `emergency:${inc.category}`,
+      });
+    }
+    if (settings.webPushEnabled && settings.recipientEmail) {
+      await deliverWebPushToEmail(settings.recipientEmail, {
+        title,
+        body,
+        tag: `prob8-emergency-${inc.id}`,
+        url: '/internal-admin',
+      });
+    }
+    broadcastSseEvent('admin_alert', {
+      alertLoopActive: settings.alertLoopActive,
+      activeIncident: settings.activeIncident,
+      lastAlertSentAt: new Date().toISOString(),
+    });
+  };
+
+  // 5-minute repeating watchdog timer while alert_loop_active === true (unref so process exits cleanly)
+  const alertWatchdogTimer = setInterval(() => {
+    void (async () => {
+      const settings = await loadAdminAlertSettings();
+      if (!settings.alertLoopActive || !settings.activeIncident) return;
+      const lastMs = settings.lastAlertSentAt ? Date.parse(settings.lastAlertSentAt) : 0;
+      if (Date.now() - lastMs < 5 * 60 * 1000) return;
+      const updated = await saveAdminAlertSettings({
+        ...settings,
+        lastAlertSentAt: new Date().toISOString(),
+        activeIncident: {
+          ...settings.activeIncident,
+          repeatCount: (settings.activeIncident.repeatCount || 0) + 1,
+        },
+      });
+      await dispatchEmergencyAlert(updated, 'Unacknowledged Incident Reminder (5m loop)');
+    })();
+  }, 60_000);
+  if (typeof alertWatchdogTimer.unref === 'function') {
+    alertWatchdogTimer.unref();
+  }
+
+  // Payout Engine Config
+  app.get('/api/admin/payout-batches/config', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    res.json({ ok: true, config: await loadPayoutEngineConfig() });
+  });
+
+  app.put('/api/admin/payout-batches/config', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const body = (req.body || {}) as Partial<PayoutEngineConfig>;
+    const cadence = body.cadence === 'monthly' ? 'monthly' : 'biweekly';
+    const reviewWindowHours = Math.min(72, Math.max(24, Math.round(Number(body.reviewWindowHours || 48))));
+    const netMaturityDays = Math.max(30, Math.round(Number(body.netMaturityDays || 30)));
+    payoutEngineConfigMem = {
+      cadence,
+      reviewWindowHours,
+      netMaturityDays,
+      updatedAt: new Date().toISOString(),
+    };
+    if (isPostgresConfigured()) {
+      await setSystemSettingPg('payout_engine_config', payoutEngineConfigMem, { updatedBy: FOUNDER_ADMIN_EMAIL }).catch(() => null);
+    }
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.payout_config_updated',
+      resourceType: 'payout_engine_config',
+      ipAddress: getClientIp(req),
+      details: { ...payoutEngineConfigMem },
+    });
+    res.json({ ok: true, config: payoutEngineConfigMem });
+  });
+
+  // Sanity & Anomaly Audit Engine
+  app.post('/api/admin/payout-batches/run-anomaly-scan', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const cfg = await loadPayoutEngineConfig();
+    const [batches, affiliates, commissions] = await Promise.all([
+      persistenceStore.getStagedBatches(),
+      persistenceStore.getAffiliates(),
+      persistenceStore.getCommissionLedger(),
+    ]);
+    const destMap = new Map<string, string[]>();
+    for (const aff of affiliates) {
+      const dest = (aff.payoutDestination || '').trim().toLowerCase();
+      if (!dest) continue;
+      const list = destMap.get(dest) || [];
+      list.push(aff.id);
+      destMap.set(dest, list);
+    }
+    const affById = new Map(affiliates.map((a) => [a.id, a]));
+    const nowMs = Date.now();
+    const scanTs = new Date().toISOString();
+    const findings: Array<{ batchId: string; affiliateId?: string; code: string; severity: 'warn' | 'critical'; message: string }> = [];
+
+    const updatedBatches = batches.map((batch) => {
+      if (batch.status !== 'awaiting_approval') return batch;
+      const avgAmt = batch.items.length > 0
+        ? batch.items.reduce((s, it) => s + Number(it.amountUsd || 0), 0) / batch.items.length
+        : 0;
+      const batchFlags = new Set<string>();
+      const nextItems = batch.items.map((item) => {
+        const flags: string[] = [];
+        const aff = affById.get(item.affiliateId);
+        const dest = (item.payoutDestination || '').trim().toLowerCase();
+        if (dest && (destMap.get(dest)?.length || 0) > 1) {
+          flags.push('DUPLICATE_PAYOUT_DESTINATION');
+          findings.push({
+            batchId: batch.id,
+            affiliateId: item.affiliateId,
+            code: 'DUPLICATE_PAYOUT_DESTINATION',
+            severity: 'critical',
+            message: `${item.partnerName} shares payout destination with ${destMap.get(dest)!.length - 1} other affiliate(s).`,
+          });
+        }
+        const ytdProjected = (aff?.totalPaidUsd || 0) + Number(item.amountUsd || 0);
+        if (ytdProjected >= 600 && !item.taxFormReady) {
+          flags.push('TAX_FORM_REQUIRED_600');
+          findings.push({
+            batchId: batch.id,
+            affiliateId: item.affiliateId,
+            code: 'TAX_FORM_REQUIRED_600',
+            severity: 'critical',
+            message: `${item.partnerName} reaches $${ytdProjected.toFixed(2)} YTD without verified W-9/W-8BEN.`,
+          });
+        }
+        if (aff && aff.payoutDestination && aff.payoutDestination.toLowerCase().includes(item.partnerEmail.toLowerCase()) && item.conversions >= 200) {
+          flags.push('MILESTONE_BURST_CHECK');
+          findings.push({
+            batchId: batch.id,
+            affiliateId: item.affiliateId,
+            code: 'MILESTONE_BURST_CHECK',
+            severity: 'warn',
+            message: `${item.partnerName} has ${item.conversions} conversions in cycle; verify OSINT referral cohort.`,
+          });
+        }
+        if (batch.items.length >= 2 && avgAmt > 0 && Number(item.amountUsd || 0) > avgAmt * 2 && !item.isBonus) {
+          flags.push('VOLUME_SPIKE_OVER_200PCT');
+          findings.push({
+            batchId: batch.id,
+            affiliateId: item.affiliateId,
+            code: 'VOLUME_SPIKE_OVER_200PCT',
+            severity: 'warn',
+            message: `${item.partnerName} payout ($${Number(item.amountUsd || 0).toFixed(2)}) exceeds 200% of batch average ($${avgAmt.toFixed(2)}).`,
+          });
+        }
+        const affCommissions = commissions.filter(
+          (c) => (c.affiliateId === item.affiliateId || c.affiliateCode === item.referralCode) && c.commissionStatus !== 'reversed'
+        );
+        const immature = affCommissions.filter((c) => {
+          const ts = Date.parse(c.createdAt);
+          return Number.isFinite(ts) && (nowMs - ts) / 86_400_000 < cfg.netMaturityDays;
+        });
+        const matured = item.isBonus ? true : immature.length === 0;
+        if (!matured) {
+          flags.push('NET30_IMMATURE');
+          findings.push({
+            batchId: batch.id,
+            affiliateId: item.affiliateId,
+            code: 'NET30_IMMATURE',
+            severity: 'warn',
+            message: `${item.partnerName} has ${immature.length} commission(s) under NET-${cfg.netMaturityDays} maturation window.`,
+          });
+        }
+        if (aff && aff.partnerEmail.toLowerCase() === item.partnerEmail.toLowerCase() && item.conversions > 0 && item.amountUsd < 0) {
+          flags.push('NEGATIVE_AMOUNT');
+        }
+        for (const f of flags) batchFlags.add(f);
+        return { ...item, anomalyFlags: flags, matured };
+      });
+      return {
+        ...batch,
+        items: nextItems,
+        anomalyFlags: Array.from(batchFlags),
+        lastAnomalyScanAt: scanTs,
+      };
+    });
+
+    const saved = await persistenceStore.saveStagedBatches(updatedBatches);
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.payout_anomaly_scan',
+      resourceType: 'affiliate_payout_batch',
+      ipAddress: getClientIp(req),
+      details: { findingsCount: findings.length, criticalCount: findings.filter((f) => f.severity === 'critical').length },
+    });
+    res.json({ ok: true, scannedAt: scanTs, findings, batches: saved });
+  });
+
+  app.post('/api/admin/payout-batches/:batchId/halt', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const batchId = sanitizeText(req.params.batchId || '', 96);
+    const body = (req.body || {}) as { halted?: boolean; reason?: string };
+    const halted = body.halted !== false;
+    const reason = sanitizeText(body.reason || (halted ? 'Manual founder halt during review window' : ''), 300);
+    const batches = await persistenceStore.getStagedBatches();
+    const idx = batches.findIndex((b) => b.id === batchId);
+    if (idx < 0) {
+      res.status(404).json({ ok: false, error: 'Staged batch not found.' });
+      return;
+    }
+    const updated = { ...batches[idx], halted, haltReason: halted ? reason : undefined };
+    batches[idx] = updated;
+    await persistenceStore.saveStagedBatches(batches);
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: halted ? 'admin.payout_batch_halted' : 'admin.payout_batch_resumed',
+      resourceType: 'affiliate_payout_batch',
+      resourceId: batchId,
+      ipAddress: getClientIp(req),
+      details: { reason },
+    });
+    res.json({ ok: true, batch: updated, batches });
+  });
+
+  app.post('/api/admin/payout-batches/:batchId/items/:affiliateId/halt', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const batchId = sanitizeText(req.params.batchId || '', 96);
+    const affiliateId = sanitizeText(req.params.affiliateId || '', 96);
+    const reason = sanitizeText((req.body as { reason?: string })?.reason || 'Held for fraud/tax review', 300);
+    const batches = await persistenceStore.getStagedBatches();
+    const bIdx = batches.findIndex((b) => b.id === batchId);
+    if (bIdx < 0) {
+      res.status(404).json({ ok: false, error: 'Staged batch not found.' });
+      return;
+    }
+    const nextItems = batches[bIdx].items.map((it) =>
+      it.affiliateId === affiliateId ? { ...it, halted: true, haltReason: reason } : it
+    );
+    const totalUsd = nextItems.filter((it) => !it.halted).reduce((s, it) => s + Number(it.amountUsd || 0), 0);
+    batches[bIdx] = { ...batches[bIdx], items: nextItems, totalUsd };
+    await persistenceStore.saveStagedBatches(batches);
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.payout_item_halted',
+      resourceType: 'affiliate_payout_batch',
+      resourceId: `${batchId}:${affiliateId}`,
+      ipAddress: getClientIp(req),
+      details: { reason },
+    });
+    res.json({ ok: true, batch: batches[bIdx], batches });
+  });
+
+  app.post('/api/admin/payout-batches/:batchId/items/:affiliateId/release', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const batchId = sanitizeText(req.params.batchId || '', 96);
+    const affiliateId = sanitizeText(req.params.affiliateId || '', 96);
+    const batches = await persistenceStore.getStagedBatches();
+    const bIdx = batches.findIndex((b) => b.id === batchId);
+    if (bIdx < 0) {
+      res.status(404).json({ ok: false, error: 'Staged batch not found.' });
+      return;
+    }
+    const targetItem = batches[bIdx].items.find((it) => it.affiliateId === affiliateId);
+    if (!targetItem) {
+      res.status(404).json({ ok: false, error: 'Batch item not found.' });
+      return;
+    }
+    if (!targetItem.taxFormReady && Number(targetItem.amountUsd || 0) >= 600) {
+      res.status(400).json({ ok: false, error: 'Cannot release payout >= $600 without verified W-9/W-8BEN.' });
+      return;
+    }
+    const releasedAt = new Date().toISOString();
+    const nextItems = batches[bIdx].items.map((it) =>
+      it.affiliateId === affiliateId
+        ? { ...it, halted: false, haltReason: undefined, releasedAt }
+        : it
+    );
+    const totalUsd = nextItems.filter((it) => !it.halted).reduce((s, it) => s + Number(it.amountUsd || 0), 0);
+    batches[bIdx] = { ...batches[bIdx], items: nextItems, totalUsd };
+    await persistenceStore.saveStagedBatches(batches);
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.payout_item_released',
+      resourceType: 'affiliate_payout_batch',
+      resourceId: `${batchId}:${affiliateId}`,
+      ipAddress: getClientIp(req),
+      details: { amountUsd: targetItem.amountUsd, releasedAt },
+    });
+    res.json({ ok: true, batch: batches[bIdx], batches });
+  });
+
+  app.post('/api/admin/payout-batches/manual-bonus', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const body = (req.body || {}) as { affiliateId?: string; amountUsd?: number; note?: string };
+    const affiliateId = sanitizeText(body.affiliateId || '', 96);
+    const amountUsd = Math.round(Number(body.amountUsd || 0) * 100) / 100;
+    const note = sanitizeText(body.note || 'Manual competition / milestone bonus', 240);
+    if (!affiliateId || !Number.isFinite(amountUsd) || amountUsd <= 0 || amountUsd > 250000) {
+      res.status(400).json({ ok: false, error: 'Valid affiliateId and amountUsd (0.01 - 250000) required.' });
+      return;
+    }
+    const affiliates = await persistenceStore.getAffiliates();
+    const aff = affiliates.find((a) => a.id === affiliateId);
+    if (!aff) {
+      res.status(404).json({ ok: false, error: 'Affiliate not found.' });
+      return;
+    }
+    const cfg = await loadPayoutEngineConfig();
+    const createdAt = new Date().toISOString();
+    const reviewEndsAt = new Date(Date.now() + cfg.reviewWindowHours * 3600_000).toISOString();
+    const newBatch: StagedAffiliateBatch = {
+      id: `bonus-${Date.now()}`,
+      periodLabel: `Manual Bonus — ${aff.partnerName}`,
+      createdAt,
+      status: 'awaiting_approval',
+      totalUsd: amountUsd,
+      cadence: cfg.cadence,
+      reviewWindowHours: cfg.reviewWindowHours,
+      reviewEndsAt,
+      items: [
+        {
+          affiliateId: aff.id,
+          partnerName: aff.partnerName,
+          partnerEmail: aff.partnerEmail,
+          referralCode: aff.referralCode,
+          method: aff.payoutMethod,
+          payoutDestination: aff.payoutDestination,
+          taxFormReady: Boolean(aff.signedTaxForm),
+          conversions: aff.activeProConversions || 0,
+          amountUsd,
+          matured: true,
+          isBonus: true,
+          bonusNote: note,
+          anomalyFlags: !aff.signedTaxForm && amountUsd >= 600 ? ['TAX_FORM_REQUIRED_600'] : [],
+        },
+      ],
+    };
+    const batches = await persistenceStore.getStagedBatches();
+    const nextBatches = [newBatch, ...batches];
+    await persistenceStore.saveStagedBatches(nextBatches);
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.payout_manual_bonus_staged',
+      resourceType: 'affiliate_payout_batch',
+      resourceId: newBatch.id,
+      ipAddress: getClientIp(req),
+      details: { affiliateId: aff.id, amountUsd, note },
+    });
+    res.status(201).json({ ok: true, batch: newBatch, batches: nextBatches });
+  });
+
+  // OSINT Fraud Investigation Desk (zero-API-key Node DNS + cross-account correlation)
+  app.post('/api/admin/osint/crosscheck', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      emails?: string[];
+      domains?: string[];
+      ips?: string[];
+      affiliateId?: string;
+    };
+    const cleanEmails = (Array.isArray(body.emails) ? body.emails : [])
+      .map((e) => sanitizeText(String(e || ''), 160).toLowerCase())
+      .filter((e) => e.includes('@'))
+      .slice(0, 25);
+    const cleanDomains = Array.from(
+      new Set([
+        ...(Array.isArray(body.domains) ? body.domains : []).map((d) => sanitizeText(String(d || ''), 160).toLowerCase()),
+        ...cleanEmails.map((e) => e.split('@')[1] || ''),
+      ].filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)))
+    ).slice(0, 15);
+    const cleanIps = (Array.isArray(body.ips) ? body.ips : [])
+      .map((ip) => sanitizeText(String(ip || ''), 64))
+      .filter(Boolean)
+      .slice(0, 25);
+
+    const [users, affiliates] = await Promise.all([
+      persistenceStore.getUsers(),
+      persistenceStore.getAffiliates(),
+    ]);
+
+    const withTimeout = <T,>(promise: Promise<T>, ms = 2500): Promise<T | null> =>
+      new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(null), ms);
+        promise
+          .then((v) => {
+            clearTimeout(timer);
+            resolve(v);
+          })
+          .catch(() => {
+            clearTimeout(timer);
+            resolve(null);
+          });
+      });
+
+    const domainChecks = await Promise.all(
+      cleanDomains.map(async (domain) => {
+        const [mx, a, txt, dmarc] = await Promise.all([
+          withTimeout(dns.resolveMx(domain)),
+          withTimeout(dns.resolve4(domain)),
+          withTimeout(dns.resolveTxt(domain)),
+          withTimeout(dns.resolveTxt(`_dmarc.${domain}`)),
+        ]);
+        const spf = (txt || []).map((chunks) => chunks.join('')).find((t) => t.toLowerCase().startsWith('v=spf1')) || null;
+        const dmarcRecord = (dmarc || []).map((chunks) => chunks.join('')).find((t) => t.toLowerCase().startsWith('v=dmarc1')) || null;
+        return {
+          domain,
+          hasMx: Boolean(mx && mx.length > 0),
+          mxRecords: (mx || []).slice(0, 5).map((r) => `${r.exchange} (p${r.priority})`),
+          aRecords: (a || []).slice(0, 5),
+          hasSpf: Boolean(spf),
+          spfRecord: spf ? spf.slice(0, 220) : null,
+          hasDmarc: Boolean(dmarcRecord),
+          dmarcRecord: dmarcRecord ? dmarcRecord.slice(0, 220) : null,
+          riskNote: !mx || mx.length === 0 ? 'No MX records detected (possible throwaway/non-routable domain).' : null,
+        };
+      })
+    );
+
+    const normalizeEmailBase = (email: string) => {
+      const [local = '', domain = ''] = email.toLowerCase().split('@');
+      const strippedPlus = local.split('+')[0] || local;
+      const canonicalLocal = domain === 'gmail.com' || domain === 'googlemail.com' ? strippedPlus.replace(/\./g, '') : strippedPlus;
+      return `${canonicalLocal}@${domain}`;
+    };
+
+    const discrepancies: Array<{ type: string; severity: 'info' | 'warn' | 'critical'; detail: string; entities: string[] }> = [];
+
+    // Alias / plus-addressing overlaps across submitted emails + all users
+    const aliasGroups = new Map<string, string[]>();
+    const combinedEmails = Array.from(new Set([...cleanEmails, ...users.map((u) => u.email.toLowerCase())]));
+    for (const email of combinedEmails) {
+      const base = normalizeEmailBase(email);
+      const list = aliasGroups.get(base) || [];
+      if (!list.includes(email)) list.push(email);
+      aliasGroups.set(base, list);
+    }
+    for (const [base, list] of aliasGroups.entries()) {
+      if (list.length > 1) {
+        discrepancies.push({
+          type: 'EMAIL_ALIAS_OVERLAP',
+          severity: 'critical',
+          detail: `Multiple accounts normalize to canonical mailbox "${base}".`,
+          entities: list,
+        });
+      }
+    }
+
+    // Duplicate payout destinations across affiliates
+    const payoutGroups = new Map<string, string[]>();
+    for (const aff of affiliates) {
+      const dest = (aff.payoutDestination || '').trim().toLowerCase();
+      if (!dest) continue;
+      const list = payoutGroups.get(dest) || [];
+      list.push(`${aff.partnerName} (${aff.partnerEmail})`);
+      payoutGroups.set(dest, list);
+    }
+    for (const [dest, list] of payoutGroups.entries()) {
+      if (list.length > 1) {
+        discrepancies.push({
+          type: 'SHARED_PAYOUT_DESTINATION',
+          severity: 'critical',
+          detail: `${list.length} affiliate accounts share payout destination "${dest}".`,
+          entities: list,
+        });
+      }
+    }
+
+    // Affiliate ↔ Subscriber self-referral email overlap
+    const userEmailSet = new Set(users.map((u) => u.email.toLowerCase()));
+    for (const aff of affiliates) {
+      if (userEmailSet.has(aff.partnerEmail.toLowerCase())) {
+        discrepancies.push({
+          type: 'AFFILIATE_SUBSCRIBER_IDENTITY_MATCH',
+          severity: 'warn',
+          detail: `Affiliate email matches an active subscriber record in Vault 2 (${aff.partnerEmail}).`,
+          entities: [aff.partnerName, aff.partnerEmail, aff.referralCode],
+        });
+      }
+    }
+
+    // Duplicate IP correlation across explicitly provided IP list
+    const ipCounts = new Map<string, number>();
+    for (const ip of cleanIps) {
+      ipCounts.set(ip, (ipCounts.get(ip) || 0) + 1);
+    }
+    for (const [ip, count] of ipCounts.entries()) {
+      if (count > 1) {
+        discrepancies.push({
+          type: 'SHARED_IP_CLUSTER',
+          severity: 'warn',
+          detail: `IP ${ip} appeared ${count} times in submitted investigation batch.`,
+          entities: [ip],
+        });
+      }
+    }
+
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.osint_crosscheck',
+      resourceType: 'osint_investigation',
+      resourceId: body.affiliateId || undefined,
+      ipAddress: getClientIp(req),
+      details: {
+        emailsChecked: cleanEmails.length,
+        domainsChecked: cleanDomains.length,
+        ipsChecked: cleanIps.length,
+        discrepanciesFound: discrepancies.length,
+      },
+    });
+
+    res.json({
+      ok: true,
+      checkedAt: new Date().toISOString(),
+      domainChecks,
+      discrepancies,
+      asnVpnStatus: 'heuristic_only',
+      asnVpnNote: 'Built-in checks use free Node DNS/MX/SPF/DMARC and internal cross-account correlation. Live third-party ASN/VPN reputation feeds are not configured.',
+      vaultCounts: {
+        vault2Subscribers: users.length,
+        vault3Affiliates: affiliates.length,
+      },
+    });
+  });
+
+  // Admin Alerts Settings + 5-min alert_loop_active Watchdog (Web Push + Email Only; zero SMS)
+  app.get('/api/admin/alerts/settings', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    res.json({ ok: true, settings: await loadAdminAlertSettings() });
+  });
+
+  app.put('/api/admin/alerts/settings', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const current = await loadAdminAlertSettings();
+    const body = (req.body || {}) as Partial<AdminAlertSettings>;
+    const updated = await saveAdminAlertSettings({
+      ...current,
+      webPushEnabled: typeof body.webPushEnabled === 'boolean' ? body.webPushEnabled : current.webPushEnabled,
+      emailEnabled: typeof body.emailEnabled === 'boolean' ? body.emailEnabled : current.emailEnabled,
+      recipientEmail: body.recipientEmail ? sanitizeText(body.recipientEmail, 160).toLowerCase() : current.recipientEmail,
+      emergencyCategories: Array.isArray(body.emergencyCategories)
+        ? body.emergencyCategories.map((c) => sanitizeText(String(c), 64)).slice(0, 12)
+        : current.emergencyCategories,
+      smsAlertsEnabled: false,
+    });
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.alert_settings_updated',
+      resourceType: 'admin_alert_settings',
+      ipAddress: getClientIp(req),
+      details: { webPushEnabled: updated.webPushEnabled, emailEnabled: updated.emailEnabled, smsAlertsEnabled: false },
+    });
+    res.json({ ok: true, settings: updated });
+  });
+
+  app.post('/api/admin/alerts/trigger-emergency', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const body = (req.body || {}) as { category?: string; title?: string; summary?: string };
+    const current = await loadAdminAlertSettings();
+    const incident = {
+      id: `inc-${Date.now()}`,
+      category: sanitizeText(body.category || 'financial_anomaly', 64),
+      title: sanitizeText(body.title || 'Founder Attention Required', 140),
+      summary: sanitizeText(body.summary || 'Emergency incident triggered from Admin Command Center.', 400),
+      triggeredAt: new Date().toISOString(),
+      repeatCount: 1,
+    };
+    const updated = await saveAdminAlertSettings({
+      ...current,
+      alertLoopActive: true,
+      activeIncident: incident,
+      lastAlertSentAt: new Date().toISOString(),
+      acknowledgedAt: null,
+    });
+    await dispatchEmergencyAlert(updated, 'Emergency Incident Triggered');
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.emergency_alert_triggered',
+      resourceType: 'admin_alert_incident',
+      resourceId: incident.id,
+      ipAddress: getClientIp(req),
+      details: incident,
+    });
+    res.status(201).json({ ok: true, settings: updated });
+  });
+
+  app.post('/api/admin/alerts/acknowledge', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const current = await loadAdminAlertSettings();
+    const ackedIncidentId = current.activeIncident?.id || null;
+    const updated = await saveAdminAlertSettings({
+      ...current,
+      alertLoopActive: false,
+      activeIncident: null,
+      acknowledgedAt: new Date().toISOString(),
+    });
+    broadcastSseEvent('admin_alert', { alertLoopActive: false, activeIncident: null, acknowledgedAt: updated.acknowledgedAt });
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.emergency_alert_acknowledged',
+      resourceType: 'admin_alert_incident',
+      resourceId: ackedIncidentId || undefined,
+      ipAddress: getClientIp(req),
+      details: { acknowledgedAt: updated.acknowledgedAt },
+    });
+    res.json({ ok: true, settings: updated });
+  });
+
+  app.get('/api/admin/alerts/outbox', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    res.json({ ok: true, messages: await persistenceStore.getRecentEmailOutbox(50) });
+  });
+
+  // Universal Floating Admin AI Assistant Config & Server-Side Proxy (never leaks raw API key to client)
+  app.get('/api/admin/ai/config', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const cfg = await loadAdminAiConfig();
+    res.json({
+      ok: true,
+      config: {
+        baseUrl: cfg.baseUrl,
+        modelId: cfg.modelId,
+        apiKeyConfigured: Boolean(cfg.apiKey),
+        updatedAt: cfg.updatedAt,
+      },
+    });
+  });
+
+  app.put('/api/admin/ai/config', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const current = await loadAdminAiConfig();
+    const body = (req.body || {}) as { baseUrl?: string; modelId?: string; apiKey?: string; clearApiKey?: boolean };
+    const rawBaseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : current.baseUrl;
+    if (rawBaseUrl) {
+      const check = isSafeExternalWebhookUrl(rawBaseUrl);
+      if (!check.safe) {
+        res.status(400).json({
+          ok: false,
+          error: `Endpoint URL rejected by outbound safety guard: ${check.reason || 'must be a public HTTPS/HTTP host.'}`,
+        });
+        return;
+      }
+    }
+    const modelId = sanitizeText(typeof body.modelId === 'string' ? body.modelId : current.modelId || 'llama3.1:8b', 120);
+    const apiKey = body.clearApiKey
+      ? ''
+      : typeof body.apiKey === 'string' && body.apiKey.trim().length > 0
+      ? body.apiKey.trim()
+      : current.apiKey;
+    adminAiConfigMem = {
+      baseUrl: rawBaseUrl.replace(/\/+$/, ''),
+      modelId,
+      apiKey,
+      updatedAt: new Date().toISOString(),
+    };
+    if (isPostgresConfigured()) {
+      await setSystemSettingPg('admin_ai_config', adminAiConfigMem, {
+        isSecret: true,
+        updatedBy: FOUNDER_ADMIN_EMAIL,
+      }).catch(() => null);
+    }
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.ai_config_updated',
+      resourceType: 'admin_ai_config',
+      ipAddress: getClientIp(req),
+      details: { baseUrl: adminAiConfigMem.baseUrl, modelId: adminAiConfigMem.modelId, apiKeyConfigured: Boolean(apiKey) },
+    });
+    res.json({
+      ok: true,
+      config: {
+        baseUrl: adminAiConfigMem.baseUrl,
+        modelId: adminAiConfigMem.modelId,
+        apiKeyConfigured: Boolean(adminAiConfigMem.apiKey),
+        updatedAt: adminAiConfigMem.updatedAt,
+      },
+    });
+  });
+
+  app.post('/api/admin/ai/chat', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const cfg = await loadAdminAiConfig();
+    if (!cfg.baseUrl) {
+      res.status(400).json({
+        ok: false,
+        error: 'No AI Endpoint Base URL configured. Set it under Ops, Alerts & Audit -> AI Endpoint Config.',
+      });
+      return;
+    }
+    const check = isSafeExternalWebhookUrl(cfg.baseUrl);
+    if (!check.safe) {
+      res.status(400).json({ ok: false, error: 'Configured AI Endpoint URL is blocked by outbound safety guard.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      message?: string;
+    };
+    const userMsg = sanitizeText(body.message || '', 2000);
+    const history = (Array.isArray(body.messages) ? body.messages : [])
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+      .slice(-10)
+      .map((m) => ({ role: m.role, content: sanitizeText(m.content, 2000) }));
+    if (userMsg) history.push({ role: 'user', content: userMsg });
+    if (history.length === 0) {
+      res.status(400).json({ ok: false, error: 'Message content required.' });
+      return;
+    }
+
+    const [users, errors, batches, dsar, alerts] = await Promise.all([
+      persistenceStore.getUsers(),
+      securityEngine.getErrorTelemetry(25),
+      persistenceStore.getStagedBatches(),
+      persistenceStore.getPrivacyOptOutRequests(),
+      loadAdminAlertSettings(),
+    ]);
+    const openErrs = errors.filter((e) => !e.resolved).length;
+    const awaitingBatches = batches.filter((b) => b.status === 'awaiting_approval').length;
+    const pendingDsar = dsar.filter((d) => d.status === 'pending').length;
+
+    const systemPrompt = [
+      'You are the Prob8 Internal Founder Admin Assistant operating inside /internal-admin.',
+      'Be concise, factual, and operational. Never fabricate records.',
+      `Live snapshot: users=${users.length}, openErrors=${openErrs}, awaitingPayoutBatches=${awaitingBatches}, pendingDsar=${pendingDsar}, alertLoopActive=${alerts.alertLoopActive}.`,
+    ].join(' ');
+
+    const endpoint = cfg.baseUrl.endsWith('/chat/completions')
+      ? cfg.baseUrl
+      : `${cfg.baseUrl}/chat/completions`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const upstream = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          model: cfg.modelId || 'llama3.1:8b',
+          messages: [{ role: 'system', content: systemPrompt }, ...history],
+          temperature: 0.2,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!upstream.ok) {
+        res.status(502).json({
+          ok: false,
+          error: `AI endpoint returned HTTP ${upstream.status}. Verify Base URL, Model ID, and API key.`,
+        });
+        return;
+      }
+      const data = (await upstream.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        model?: string;
+      };
+      const reply = data?.choices?.[0]?.message?.content?.trim();
+      if (!reply) {
+        res.status(502).json({ ok: false, error: 'AI endpoint returned an empty response.' });
+        return;
+      }
+      res.json({ ok: true, reply, model: data.model || cfg.modelId });
+    } catch (err) {
+      clearTimeout(timeout);
+      res.status(502).json({
+        ok: false,
+        error: `Unable to reach configured AI endpoint: ${err instanceof Error ? err.message : 'network error'}`,
+      });
+    }
+  });
+
+  // 50-State DSAR Privacy Opt-Out Queue (Founder Admin)
+  app.get('/api/admin/dsar', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const requests = await persistenceStore.getPrivacyOptOutRequests();
+    res.json({ ok: true, requests });
+  });
+
+  app.patch('/api/admin/dsar/:id', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const id = sanitizeText(req.params.id || '', 96);
+    const body = (req.body || {}) as { status?: PrivacyOptOutRequest['status']; notes?: string };
+    const allowed: Array<PrivacyOptOutRequest['status']> = ['pending', 'verified', 'completed', 'rejected'];
+    if (!body.status || !allowed.includes(body.status)) {
+      res.status(400).json({ ok: false, error: 'Valid status required.' });
+      return;
+    }
+    const updated = await persistenceStore.updatePrivacyOptOutStatus(
+      id,
+      body.status,
+      body.notes ? sanitizeText(body.notes, 500) : undefined
+    );
+    if (!updated) {
+      res.status(404).json({ ok: false, error: 'DSAR request not found.' });
+      return;
+    }
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.dsar_status_updated',
+      resourceType: 'privacy_opt_out_request',
+      resourceId: id,
+      stateCode: updated.stateCode,
+      ipAddress: getClientIp(req),
+      details: { status: updated.status },
+    });
+    res.json({ ok: true, request: updated });
+  });
+
+  // Scoped AI-Agent / MCP API Key Governance (Founder Admin)
+  app.get('/api/admin/agent-keys', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const keys = await persistenceStore.getAllAgentApiKeys();
+    res.json({ ok: true, keys });
+  });
+
+  app.post('/api/admin/agent-keys/:id/revoke', async (req: Request, res: Response) => {
+    if (!(await isVerifiedFounderAdmin(req))) {
+      res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    const id = sanitizeText(req.params.id || '', 96);
+    const revoked = await persistenceStore.revokeAgentApiKey(id);
+    if (!revoked) {
+      res.status(404).json({ ok: false, error: 'Agent API key not found.' });
+      return;
+    }
+    securityEngine.appendAuditLog({
+      actorEmail: FOUNDER_ADMIN_EMAIL,
+      actorRole: 'founder_admin',
+      action: 'admin.agent_key_revoked',
+      resourceType: 'agent_api_key',
+      resourceId: id,
+      ipAddress: getClientIp(req),
+      details: { revoked: true },
+    });
+    res.json({ ok: true, id });
   });
 
   // ---------------------------------------------------------------------------
@@ -4142,7 +6151,7 @@ export function createProb8App(): Express {
   });
 
   // Protected Executive Admin Console Surface (/internal-admin, /internal-admin/*)
-  app.get(['/internal-admin', '/internal-admin/*'], async (req: Request, res: Response, next: NextFunction) => {
+  app.get(['/internal-admin', '/internal-admin/*', '/internal-admin.html'], async (req: Request, res: Response, next: NextFunction) => {
     setPrivateNoIndexHeaders(res);
     const session = await getVerifiedSession(req);
     if (!session) {
@@ -4156,6 +6165,16 @@ export function createProb8App(): Express {
     const isAdmin = await isVerifiedFounderAdmin(req);
     if (!isAdmin) {
       res.status(403).json({ ok: false, error: 'Founder admin access required.' });
+      return;
+    }
+    if (process.env.NODE_ENV !== 'production') {
+      req.url = '/internal-admin.html';
+      next();
+      return;
+    }
+    const distAdmin = path.resolve(__dirname, 'dist', 'internal-admin.html');
+    if (fs.existsSync(distAdmin)) {
+      res.sendFile(distAdmin);
       return;
     }
     sendProtectedSpaOrNext(req, res, next);

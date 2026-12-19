@@ -132,6 +132,11 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   cohort_tag TEXT NOT NULL DEFAULT 'organic',
   locked_plan_price NUMERIC(10, 2) CHECK (locked_plan_price IS NULL OR locked_plan_price >= 0),
   banked_free_months INTEGER NOT NULL DEFAULT 0,
+  billing_interval TEXT NOT NULL DEFAULT 'monthly' CHECK (billing_interval IN ('monthly', 'annual')),
+  paid_referrals_count INTEGER NOT NULL DEFAULT 0 CHECK (paid_referrals_count >= 0),
+  dunning_attempts INTEGER NOT NULL DEFAULT 0 CHECK (dunning_attempts >= 0),
+  dunning_next_retry_at TIMESTAMPTZ,
+  cancel_reason TEXT,
   home_state TEXT,
   company_name TEXT,
   company_logo_url TEXT,
@@ -817,6 +822,17 @@ CREATE TABLE IF NOT EXISTS public.photo_verification_votes (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (property_id, user_email)
 );
+
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS billing_interval TEXT NOT NULL DEFAULT 'monthly',
+  ADD COLUMN IF NOT EXISTS paid_referrals_count INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS dunning_attempts INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS dunning_next_retry_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS cancel_reason TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_profiles_dunning_retry
+  ON public.profiles (billing_status, dunning_next_retry_at)
+  WHERE billing_status = 'past_due';
 `;
 
 export async function ensurePostgresSchema(): Promise<boolean> {

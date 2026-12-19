@@ -13,7 +13,7 @@ import {
 import type { PropertyRecord } from '../types';
 import { formatCurrency } from '../utils/formatters';
 import { resolveSmartPropertyMedia } from '../utils/mediaGallery';
-import { calculateMotivationScore } from '../utils/motivationScore';
+import type { MotivationScoreBreakdown } from '../utils/motivationScore';
 import {
   detectMarketEdgeSignals,
   estimateProbateAcquisitionCosts,
@@ -30,6 +30,7 @@ interface PropertyCardProps {
   onOpenMarketResearch: (property: PropertyRecord) => void;
   onQuickSaveToPipeline?: (property: PropertyRecord) => void;
   onOpenDisclaimer?: (property: PropertyRecord) => void;
+  motivation?: MotivationScoreBreakdown;
 }
 
 const BADGE_CLASSES: Record<'emerald' | 'amber' | 'rose' | 'indigo', string> = {
@@ -48,10 +49,15 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
   onOpenMarketResearch,
   onQuickSaveToPipeline,
   onOpenDisclaimer,
+  motivation: motivationProp,
 }) => {
   const media = resolveSmartPropertyMedia(property.zillowData.photos, property.redfinData.photos);
   const urgency = getProbateUrgencyBadge(property.filingDate, property.status);
-  const motivation = calculateMotivationScore(property);
+  const motivation: MotivationScoreBreakdown = motivationProp ?? {
+    score: 0,
+    tier: 'Standard',
+    factors: ['Score loading from server engine...'],
+  };
   const syncLabel = formatSyncStatusLabel(property.lastSyncedAt, property.state);
   const costEst = estimateProbateAcquisitionCosts(property);
   const signals = detectMarketEdgeSignals(property);
