@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Prob8 — Nationwide Probate Real Estate &amp; Deal Underwriting CRM</title>
+    <meta name="description" content="Prob8 — Nationwide Probate Real Estate Search, Courthouse Intelligence, Multi-Strategy Deal Underwriting, and Bidirectional Relational CRM." />
+    <meta property="og:title" content="Prob8 — Nationwide Probate Real Estate &amp; Deal Underwriting CRM" />
+    <meta property="og:description" content="Search 3,143 US counties for active probate filings, track court docket updates, underwrite multi-asset deals, and manage your pipeline." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
+    <meta name="theme-color" content="#08101C" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Prob8" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <meta property="og:image" content="/pwa-512x512.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "name": "Prob8",
+            "url": "https://prob8.app",
+            "logo": "https://prob8.app/pwa-512x512.png",
+            "description": "Nationwide 3,143-county probate real estate intelligence platform, courthouse docket monitor, multi-strategy deal underwriter, and partner pipeline CRM."
+          },
+          {
+            "@type": "SoftwareApplication",
+            "name": "Prob8",
+            "applicationCategory": "BusinessApplication",
+            "operatingSystem": "Web, iOS, Android, macOS, Windows",
+            "description": "Nationwide probate real estate search across all 3,143 US counties with 8x daily staggered timezone syncs, Zillow & Redfin photos, market research views, and collaborative partner portfolios.",
+            "offers": [
+              { "@type": "Offer", "name": "Free Tier", "price": "0", "priceCurrency": "USD" },
+              { "@type": "Offer", "name": "Prob8 Pro (Early Adopter)", "price": "199", "priceCurrency": "USD" }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "How many US counties does Prob8 cover?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Prob8 covers all 3,143 US counties and jurisdictions across 50 states and DC, synchronized twice daily at 11:00 AM and 4:00 PM per ET, CT, MT, and PT timezone (8 staggered daily updates)."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What happens when a saved probate property is no longer available?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Prob8 preserves your pipeline record, attaches a prominent red NO LONGER AVAILABLE banner, disables active outreach actions other than Archive or Delete, and alerts you automatically if an archived property re-enters probate."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('prob8_theme');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          if (saved === 'dark' || (!saved && prefersDark)) {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#FFFFFF] dark:bg-[#050911] text-[#08101C] dark:text-[#FFFFFF] antialiased selection:bg-[#4ECBA8]/25 selection:text-[#0B6B56] dark:selection:text-[#8DF4D6]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

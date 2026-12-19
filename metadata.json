@@ -1,0 +1,16 @@
+{
+  "name": "Prob8",
+  "version": "1.0.0",
+  "description": "Prob8 — Nationwide 3,143-County Probate Real Estate Intelligence, 8x Daily Courthouse Docket Sync, Self-Hosted Mapping & Spatial AR HUD, Multi-Strategy Underwriting, and 51-Jurisdiction Compliance CRM ($0 Free Tier / $199/mo Pro Early Adopter).",
+  "categories": ["business", "finance", "real-estate", "productivity"],
+  "keywords": [
+    "probate real estate",
+    "probate courthouse intelligence",
+    "estate deal underwriting",
+    "50 state real estate compliance",
+    "spatial AR property HUD",
+    "real estate CRM"
+  ],
+  "requestFramePermissions": ["geolocation", "camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

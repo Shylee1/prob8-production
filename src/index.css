@@ -1,0 +1,137 @@
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/dm-sans-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/dm-sans-latin-500-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/dm-sans-latin-700-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/plus-jakarta-sans-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/plus-jakarta-sans-latin-700-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("/fonts/plus-jakarta-sans-latin-800-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin-700-normal.woff2") format("woff2");
+}
+
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --prob8-bg: #FFFFFF;
+  --prob8-surface: #FFFFFF;
+  --prob8-surface-alt: #F6F9FA;
+  --prob8-border: #E2EBEB;
+  --prob8-ink: #08101C;
+  --prob8-ink-muted: #475569;
+  --prob8-accent: #0B6B56;
+  --prob8-accent-hover: #085443;
+  --prob8-accent-tint: #E8FAF4;
+  --prob8-navy: #08101C;
+  --prob8-mint: #4ECBA8;
+  --prob8-mint-bright: #8DF4D6;
+}
+
+.dark {
+  --prob8-bg: #050911;
+  --prob8-surface: #08101C;
+  --prob8-surface-alt: #0E1B2E;
+  --prob8-border: #172A46;
+  --prob8-ink: #FFFFFF;
+  --prob8-ink-muted: #94A3B8;
+  --prob8-accent: #4ECBA8;
+  --prob8-accent-hover: #8DF4D6;
+  --prob8-accent-tint: rgba(78, 203, 168, 0.14);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    overscroll-behavior-y: none;
+    background-color: var(--prob8-bg);
+    color: var(--prob8-ink);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.prob8-leaflet-container {
+  z-index: 1;
+}
+
+.prob8-leaflet-container .leaflet-control-attribution {
+  font-size: 10px;
+  background: rgba(8, 16, 28, 0.8);
+  color: #cbd5e1;
+  backdrop-filter: blur(4px);
+}
+
+.prob8-leaflet-container .leaflet-control-attribution a {
+  color: #8df4d6;
+}

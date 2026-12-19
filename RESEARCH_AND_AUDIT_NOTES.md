@@ -1,0 +1,13 @@
+# Prob8 — Full-Stack Audit, Architecture Research & Compliance Notes
+
+## 1. Baseline Audit Summary & Unified Repo Root
+- **Unified Workspace Root (`/`):** Consolidated starter template and Prob8 into one clean root (`/package.json`, `/server.ts`, `/vite.config.ts`, `/vercel.json`, `/api/index.ts`).
+- **Legacy Sheriff/Auction Code:** Purged in `ROADMAP.md` `§1.1`; every record is strictly Probate Estate data.
+- **Identified Security, Persistence & Build Items:** Tracked sequentially in `/ROADMAP.md` (`§1.2` through `§13.5`) covering PgBouncer-safe Node `pg` pooling, built-in `scrypt`/TOTP auth, BFF source-code concealment, 51-jurisdiction compliance + clickwrap legal armor, 3,143-county chunked hydration, 5 Obsidian-compatible Vaults, Web Push + Email alerts (zero SMS), PPCP + M&A billing (`$199 -> $299` at `1,000` subs), 12-mo affiliate cap -> `0%`, WebXR/Three.js AR HUD, and live browser QA.
+
+## 2. Architecture & Domain Decisions
+- **Free 50-State Ingestion & Fee-State Workarounds (AL, NE, MS, UT):** Combine statewide open portals (`OSCN`, `WCCA`, `MyCase`, `Case.net`, `PA UJS`, `MD Case Search`, `NY WebSurrogate`) + shared county CMS adapters (`Tyler Odyssey`, `Pioneer Benchmark`, `Catalis/Civitek`, `Equivant/CourtView`) + free public-notice/assessor cross-matchers under GitHub Actions pacing (`20–30+ min` jittered window Mon–Fri).
+- **100% Programmatic Multi-Stage Parsing & Multi-Vault Second Brain:** Stage 1 native PDF/HTML extraction -> Stage 2 Tesseract/Docling OCR + GIS roll cross-matching -> Stage 3 Admin Manual Triage UI (`$0` AI inference cost). Maintain 5 PostgreSQL + Markdown vaults (`Probate Properties`, `Investor Users & CRM`, `Affiliate Partners`, `Admin, Audit & Compliance`, `Maps & Geospatial Tiles`).
+- **Payments & M&A Readiness:** **PayPal Complete Payments (`PPCP`)** operational gateway + `005_ma_processor_agnostic_billing.sql` (`payment_provider`, `external_customer_id`, `cohort_tag`, `locked_plan_price`, `webhook_events` idempotency, `affiliate_commission_ledger`).
+- **Federal & 50-State Legal Guardrails:** State privacy deletion/opt-out workflows (CA CCPA/CPRA, TX TDPSA, CO CPA, CT CTDPA, VA VCDPA, IL BIPA, etc.); TCPA & Mini-TCPA curfew/Sunday/call-cap blocks + known litigator scrub + global `STOP` suppression; FinCEN residential LLC/trust checklists; dynamic state equity-purchase clauses.
+- **Spatial Computing & AI-Agent Interoperability:** WebXR `immersive-ar` HUD (Meta headsets/companion flows, Apple Vision Pro, mobile ARCore/ARKit) + desktop `Three.js` 3D camera/GPS/compass radar fallback; scoped MCP + OpenAPI 3.1 + `window.__AGENT_BRIDGE__` + `data-agent-action` / `data-testid` instrumentation.
