@@ -1,18 +1,72 @@
+# Prob8 Crawler Policy — Public Pages & AI Search Welcome; Private App Excluded
 User-agent: *
 Allow: /
+Allow: /features
+Allow: /pricing
+Allow: /affiliates
+Allow: /docs
+Allow: /about
+Allow: /contact
+Allow: /legal
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /sitemap.xml
+Disallow: /workspace/
+Disallow: /app/
+Disallow: /login
+Disallow: /affiliate/
+Disallow: /partners/
+Disallow: /internal-admin/
+Disallow: /shared/
+Disallow: /api/
 
-# Allow Answer Engine Optimization & Generative AI Search Crawlers
+User-agent: Googlebot
+Allow: /
+Disallow: /workspace/
+Disallow: /app/
+Disallow: /internal-admin/
+Disallow: /api/
+
+User-agent: Bingbot
+Allow: /
+Disallow: /workspace/
+Disallow: /app/
+Disallow: /internal-admin/
+Disallow: /api/
+
 User-agent: OAI-SearchBot
 Allow: /
+Disallow: /workspace/
+Disallow: /app/
+Disallow: /internal-admin/
+Disallow: /api/
 
 User-agent: ChatGPT-User
 Allow: /
-
-User-agent: PerplexityBot
-Allow: /
+Disallow: /workspace/
+Disallow: /app/
+Disallow: /internal-admin/
+Disallow: /api/
 
 User-agent: ClaudeBot
 Allow: /
+Disallow: /workspace/
+Disallow: /app/
+Disallow: /internal-admin/
+Disallow: /api/
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /workspace/
+Disallow: /app/
+Disallow: /internal-admin/
+Disallow: /api/
 
 User-agent: Google-Extended
 Allow: /
+Disallow: /workspace/
+Disallow: /app/
+Disallow: /internal-admin/
+Disallow: /api/
+
+Sitemap: https://prob8.app/sitemap.xml

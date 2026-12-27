@@ -1,0 +1,32 @@
+# Prob8
+
+> Nationwide 3,143-county probate real estate intelligence, twice-daily weekday courthouse docket syncs (11:00 AM & 4:00 PM ET/CT/MT/PT), server-verified multi-strategy underwriting, and 51-jurisdiction compliance CRM.
+
+## Key Public Pages
+- [Home / Overview](https://prob8.app/): Living architectural blueprint overview, interactive underwriting preview, courthouse sync schematic, 12-state statutory lookup, and FAQ.
+- [Features & Competitive Comparison](https://prob8.app/features): Capability breakdown vs. PropStream, BatchLeads, All The Leads, DealMachine, ForeclosureRadar, REIPro, FreedomSoft, Podio, Privy, Mashvisor.
+- [Pricing](https://prob8.app/pricing): $0 Free Tier (10 dossiers/county) and Pro ($199/mo Early Adopter up to 1,000 paid subscribers, then $299/mo; annual 10 months charged = 2 months free).
+- [Affiliate Partner Program](https://prob8.app/affiliates): 25%–40% tiered recurring commissions (Months 1–12, 0% at Month 13+), repeatable $5,000 bonus every 250 net-retained paid accounts, 60-day cookie + permanent account-bound attribution, $50 minimum payout.
+- [Documentation Hub](https://prob8.app/docs): 11 technical guides covering onboarding, courthouse sync, underwriting math, 5-Vault Second Brain, PDF extraction, 51-state compliance, Spatial AR, billing, affiliate program, security, and OpenAPI/MCP.
+- [About](https://prob8.app/about): Platform mission and zero-credit-trap design principles.
+- [Contact](https://prob8.app/contact): Public support and inquiry form.
+- [Legal Suite](https://prob8.app/legal): Privacy Policy, Terms of Service, and Security & Compliance.
+
+## Documentation Index
+- [Quick Start: Workspace Onboarding & Home State Setup](https://prob8.app/docs/getting-started): Step-by-step instructions to create a Prob8 workspace, declare your US Home State, start with 10 free dossiers per county, and install the PWA client.
+- [Courthouse Sync Schedule & SHA-256 Delta Detection](https://prob8.app/docs/courthouse-sync): How Prob8 synchronizes 3,143 US counties Monday through Friday at 11:00 AM and 4:00 PM across ET, CT, MT, and PT using hash-based delta refresh.
+- [Multi-Strategy Underwriting Formulas (BFF Engine)](https://prob8.app/docs/underwriting-math): Exact server-side formulas powering Prob8’s Fix & Flip, Wholesale, BRRRR, Rental Hold, and Mobile Home Park analyzer at /api/engine/underwriting.
+- [Five-Vault Programmatic Second Brain Architecture](https://prob8.app/docs/five-vault-second-brain): How Prob8 organizes properties, investor CRM records, affiliate partner graphs, audit/compliance logs, and geospatial tiles into five isolated vaults.
+- [Two-Stage Deterministic PDF Parsing & Manual Triage](https://prob8.app/docs/document-extraction-triage): How Prob8 extracts addresses, APNs, case numbers, decedents, and executors from court PDFs deterministically before queuing edge cases for review.
+- [51-Jurisdiction Compliance & Outreach Guardrails](https://prob8.app/docs/state-compliance): All 50 US states plus Washington, D.C. privacy statutes, calling curfews, TCPA litigator scrubbing, bereavement buffers, and wholesaling disclosures.
+- [Spatial AR HUD & WebXR Field Setup Guide](https://prob8.app/docs/spatial-ar-guide): How to launch WebXR immersive-ar on supported headsets/phones or use the Three.js 3D Spatial Radar fallback during field route inspections.
+- [Autonomous Pricing, Zero-Custody Billing & Dunning Lifecycle](https://prob8.app/docs/billing-and-pricing-engine): Exact rules governing Free Tier, $199 Early Adopter grandfathering, the 1,000-subscriber shift to $299, annual discounts, Refer 3 credits, and zero card custody.
+- [Affiliate Partner Program Terms, Attribution & Payouts](https://prob8.app/docs/partner-program): Complete verified specification for Prob8’s isolated affiliate portal: 25%–40% tiered recurring commissions (Months 1–12), 60-day cookie, $50 min payout, and $600 1099-NEC rules.
+- [Security Model, Self-Hosted Core & BFF Source Protection](https://prob8.app/docs/security-architecture): Dual-surface isolation separating public HTML from private app bundles, scrypt password hashing, TOTP 2FA, offline assets, and immutable audit logs.
+- [Search Indexing, Google AI Features, OpenAPI 3.1 & MCP Bridge](https://prob8.app/docs/mcp-openapi-reference): Authoritative technical reference covering Google Search Central standards, BreadcrumbList & Schema.org markup, /llms.txt, OpenAPI 3.1, and /api/mcp.
+
+## Machine-Readable Endpoints
+- [Full Markdown Reference](https://prob8.app/llms-full.txt)
+- [XML Sitemap](https://prob8.app/sitemap.xml)
+- [OpenAPI 3.1 Spec](https://prob8.app/api/openapi.json)
+- [Live Pricing JSON](https://prob8.app/api/public/pricing)

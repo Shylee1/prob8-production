@@ -103,7 +103,14 @@ import {
 } from './src/server/affiliateAuth.ts';
 import { buildDisasterRecoveryBackup, ensureSeededFromRepoChunks } from './src/server/seedBootstrapper.ts';
 import { createEngineRouter } from './src/server/engineRoutes.ts';
+import { createAgentMcpRouter } from './src/server/agentMcpRouter.ts';
 import { renderPublicSitePage } from './src/server/publicSiteRenderer.ts';
+import {
+  buildLlmsFullTxt,
+  buildLlmsTxt,
+  buildRobotsTxt,
+  buildSitemapXml,
+} from './src/server/publicSeoAssets.ts';
 import { isValidUsStateCode } from './src/utils/usStates.ts';
 import {
   ALL_51_STATE_COMPLIANCE_RULES,
@@ -145,6 +152,24 @@ interface VapidKeyPairStore {
 
 let cachedVapidKeys: VapidKeyPairStore | null = null;
 let vapidBootPromise: Promise<VapidKeyPairStore> | null = null;
+
+const APP_VERSION: string = (() => {
+  try {
+    const pkgPath = path.resolve(__dirname, 'package.json');
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
+    return parsed.version || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
+const APP_BUILD_ID = process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 8) || `local-${APP_VERSION}`;
+const APP_RELEASED_AT = new Date().toISOString();
+const APP_RELEASE_NOTES = [
+  'Added WebXR / 3D Spatial AR HUD in Field Route & Maps with compass heading, GPS distance, compliance notices, and voice notes.',
+  'Launched architectural blueprint public website (/features, /pricing, /docs, /about, /contact, /legal) with SEO, AEO, and AI crawler manifests (/llms.txt, /llms-full.txt, /sitemap.xml, /robots.txt).',
+  'Added authenticated MCP bridge (/.well-known/mcp.json, /api/mcp), OpenAPI 3.1 spec (/api/openapi.json), and window.__AGENT_BRIDGE__.',
+  'Added live semantic versioning (/api/version + X-Prob8-Version) and unlisted /workspace/init onboarding.',
+];
 
 function generateEphemeralVapidPair(): VapidKeyPairStore {
   if (process.env.PROB8_VAPID_PUBLIC_KEY && process.env.PROB8_VAPID_PRIVATE_KEY) {
@@ -376,8 +401,12 @@ export function createProb8App(): Express {
     );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(self), microphone=(self), geolocation=(self), gyroscope=(self), magnetometer=(self), accelerometer=(self), xr-spatial-tracking=(self)'
+    );
     res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Prob8-Version', APP_VERSION);
     next();
   });
   app.use(
@@ -6029,6 +6058,90 @@ export function createProb8App(): Express {
   );
 
   // ---------------------------------------------------------------------------
+  // §13.4 Live Semantic Versioning & §11.3 Scoped MCP / OpenAPI 3.1 Bridge
+  // ---------------------------------------------------------------------------
+  app.get('/api/version', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.json({
+      ok: true,
+      version: APP_VERSION,
+      buildId: APP_BUILD_ID,
+      releasedAt: APP_RELEASED_AT,
+      releaseNotes: APP_RELEASE_NOTES,
+    });
+  });
+
+  app.post('/api/public/contact', authRateLimiter, async (req: Request, res: Response) => {
+    const body = (req.body || {}) as {
+      name?: string;
+      email?: string;
+      category?: string;
+      message?: string;
+    };
+    const name = sanitizeText(String(body.name || ''), 120);
+    const email = sanitizeText(String(body.email || ''), 180).toLowerCase();
+    const rawCat = sanitizeText(String(body.category || 'general'), 40);
+    const message = sanitizeText(String(body.message || ''), 4000);
+    const allowedCategories = new Set([
+      'feature_suggestion',
+      'refund_request',
+      'billing_support',
+      'bug_report',
+      'general',
+    ]);
+    const category = (allowedCategories.has(rawCat) ? rawCat : 'general') as
+      | 'feature_suggestion'
+      | 'refund_request'
+      | 'billing_support'
+      | 'bug_report'
+      | 'general';
+
+    if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || message.length < 10) {
+      res.status(400).json({
+        ok: false,
+        error: 'Provide a valid name, email address, and message (at least 10 characters).',
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const ticketId = `pub-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    await persistenceStore.addSupportTicket({
+      id: ticketId,
+      userId: 'public-inquiry',
+      userEmail: email,
+      userName: name,
+      subscriptionTier: 'free',
+      category,
+      subject: `Public Website Inquiry (${category.replace('_', ' ')})`,
+      message,
+      status: 'open',
+      createdAt: now,
+      updatedAt: now,
+    });
+    securityEngine.appendAuditLog({
+      actorEmail: email,
+      actorRole: 'member',
+      action: 'public.contact_submitted',
+      resourceType: 'support_ticket',
+      resourceId: ticketId,
+      ipAddress: getClientIp(req),
+      details: { category },
+    });
+    res.status(201).json({ ok: true, ticketId });
+  });
+
+  app.use(
+    createAgentMcpRouter({
+      appVersion: APP_VERSION,
+      persistenceStore,
+      securityEngine,
+      getVerifiedSession,
+      isVerifiedFounderAdmin,
+    })
+  );
+
+  // ---------------------------------------------------------------------------
   // §2.5 Decoupled Dual-Surface HTML & Role-Isolated Asset Gates
   // ---------------------------------------------------------------------------
   const setPrivateNoIndexHeaders = (res: Response) => {
@@ -6100,28 +6213,112 @@ export function createProb8App(): Express {
     sendProtectedSpaOrNext(req, res, next);
   });
 
-  // Public Marketing Surface (zero private app bundle, zero underwriting math)
-  app.get('/', (_req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(renderPublicSitePage('home'));
+  const getRequestOrigin = (req: Request): string => {
+    const rawHost = String(req.get('x-forwarded-host') || req.get('host') || 'prob8.app').split(',')[0].trim();
+    const safeHost = /^[a-zA-Z0-9.:-]+$/.test(rawHost) ? rawHost : 'prob8.app';
+    const proto = String(req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    return `${proto === 'http' ? 'http' : 'https'}://${safeHost}`;
+  };
+
+  // §11.1–11.2 AI / LLM & Search Engine Discovery Endpoints (Strict private-app exclusion)
+  app.get('/robots.txt', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(buildRobotsTxt(getRequestOrigin(req)));
   });
-  app.get(['/pricing', '/pricing/*'], (_req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(renderPublicSitePage('pricing'));
+  app.get('/sitemap.xml', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(buildSitemapXml(getRequestOrigin(req)));
   });
-  app.get(['/docs', '/docs/*'], (_req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(renderPublicSitePage('docs'));
+  app.get('/llms.txt', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(buildLlmsTxt(getRequestOrigin(req)));
   });
-  app.get(['/legal', '/legal/*'], (_req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(renderPublicSitePage('legal'));
+  app.get('/llms-full.txt', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(buildLlmsFullTxt(getRequestOrigin(req)));
   });
+
+  // Public Marketing & Documentation Surface (zero private app bundle, zero underwriting math)
+  app.get('/', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('home', { origin: getRequestOrigin(req), path: req.path }));
+  });
+  app.get('/features', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('features', { origin: getRequestOrigin(req), path: req.path }));
+  });
+  app.get(['/pricing', '/pricing/*'], (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('pricing', { origin: getRequestOrigin(req), path: req.path }));
+  });
+  app.get(['/affiliates', '/affiliates/*'], (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('affiliates', { origin: getRequestOrigin(req), path: req.path }));
+  });
+  app.get('/docs', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('docs', { origin: getRequestOrigin(req), path: req.path }));
+  });
+  app.get('/docs/:slug', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(
+      renderPublicSitePage('docs', {
+        origin: getRequestOrigin(req),
+        path: req.path,
+        docSlug: sanitizeText(String(req.params.slug || ''), 80),
+      })
+    );
+  });
+  app.get('/about', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('about', { origin: getRequestOrigin(req), path: req.path }));
+  });
+  app.get('/contact', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('contact', { origin: getRequestOrigin(req), path: req.path }));
+  });
+  app.get('/legal/privacy', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('privacy', { origin: getRequestOrigin(req), path: req.path }));
+  });
+  app.get('/legal/terms', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('terms', { origin: getRequestOrigin(req), path: req.path }));
+  });
+  app.get('/legal/security', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('security', { origin: getRequestOrigin(req), path: req.path }));
+  });
+  app.get(['/legal', '/legal/*'], (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderPublicSitePage('legal', { origin: getRequestOrigin(req), path: req.path }));
+  });
+
+  // Unlisted App Onboarding Route (noindex, nofollow — never linked from public nav/footer/sitemap/llms.txt)
+  app.get('/workspace/init', (req: Request, res: Response) => {
+    setPrivateNoIndexHeaders(res);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(
+      renderPublicSitePage('workspace_init', {
+        origin: getRequestOrigin(req),
+        path: req.path,
+        next: typeof req.query.next === 'string' ? req.query.next : '/app',
+        mode: typeof req.query.mode === 'string' ? req.query.mode : 'signup',
+      })
+    );
+  });
+
   app.get('/login', (req: Request, res: Response) => {
     setPrivateNoIndexHeaders(res);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(
       renderPublicSitePage('login', {
+        origin: getRequestOrigin(req),
+        path: req.path,
         next: typeof req.query.next === 'string' ? req.query.next : '/app',
         mode: typeof req.query.mode === 'string' ? req.query.mode : 'signin',
       })
@@ -6146,6 +6343,12 @@ export function createProb8App(): Express {
   // Standalone Isolated Affiliate Partner Portal Surface (/affiliate, /partners)
   // Never redirects to Investor /login and never depends on investor prob8_session.
   app.get(['/affiliate', '/affiliate/*', '/partners', '/partners/*'], (req: Request, res: Response, next: NextFunction) => {
+    setPrivateNoIndexHeaders(res);
+    sendProtectedSpaOrNext(req, res, next);
+  });
+
+  // Read-only single-deal JV share view (/shared/deal/:token)
+  app.get('/shared/deal/:token', (req: Request, res: Response, next: NextFunction) => {
     setPrivateNoIndexHeaders(res);
     sendProtectedSpaOrNext(req, res, next);
   });
@@ -6218,9 +6421,18 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.use(express.static(distPath, { index: false }));
+    app.use((req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ ok: false, error: 'API endpoint not found.' });
+        return;
+      }
+      const rawHost = String(req.get('x-forwarded-host') || req.get('host') || 'prob8.app').split(',')[0].trim();
+      const safeHost = /^[a-zA-Z0-9.:-]+$/.test(rawHost) ? rawHost : 'prob8.app';
+      const proto = String(req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+      const origin = `${proto === 'http' ? 'http' : 'https'}://${safeHost}`;
+      res.status(404).setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(renderPublicSitePage('not_found', { origin, path: req.path }));
     });
   }
 

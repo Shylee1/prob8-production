@@ -94,7 +94,7 @@ const DOC_SECTIONS: DocSection[] = [
     steps: [
       'Settings -> 1-Click Local Ollama inspects your OS, CPU cores, and RAM (16GB+ -> prob8-realestate-8b; 8–15GB -> prob8-realestate-3b; <8GB -> prob8-realestate-1b).',
       'Clicking 1-Click Auto-Install Ollama & Model configures an active localhost:11434 daemon immediately or downloads a tailored 1-click installer script (.command / .ps1 / .sh).',
-      'Connect your own Gmail, Outlook, Resend Free (3,000/mo), or Custom SMTP under Settings to dispatch outreach and LOIs directly from Engage & LOIs.',
+      'Connect your own Gmail, Outlook, or Custom SMTP server under Settings to dispatch outreach and LOIs directly from Engage & LOIs with zero third-party email API lock-in.',
     ],
   },
   {
@@ -139,8 +139,41 @@ const DOC_SECTIONS: DocSection[] = [
     steps: [
       'Register inside Become an Affiliate with your state of residence, payout method (PayPal/ACH), W-9/W-8BEN classification, FTC 16 CFR Part 255 certification, and electronic signature.',
       'Browser push alerts manage their own server keys automatically, while built-in County CSV import and County Probate Clerk Portal directories work out of the box with zero third-party API keys.',
-      'Payments route through Merchant-of-Record (Paddle) or Direct Merchant Processors (Square, Authorize.Net, PayPal Commerce) configurable inside Admin -> Financial & Accounting.',
+      'Payments route through zero-custody PayPal Complete Payments (PPCP) with pluggable legacy webhook adapters (stripe_legacy, braintree, paypal_legacy) configurable inside Admin -> Financial & Accounting.',
       'Google Play Publishing Checklist: Build Capacitor bundle (com.prob8.app) via npm run build:android -> update /.well-known/assetlinks.json with Play App Signing SHA-256 -> sign .aab -> submit to Google Play Console Production track.',
+    ],
+  },
+  {
+    id: 'spatial-ar-webxr',
+    category: 'User Manual',
+    title: 'Spatial AR HUD, WebXR Headsets & 3D Radar Fallback',
+    body: 'Launch Spatial AR HUD directly from Field Route & Maps to inspect nearby probate parcels using GPS and compass heading orientation.',
+    steps: [
+      'Compatible headsets (Meta Quest / Vision Pro) and mobile ARCore/ARKit browsers support WebXR immersive-ar sessions with camera, geolocation, gyroscope, magnetometer, accelerometer, and xr-spatial-tracking permissions.',
+      'Desktop browsers automatically launch the interactive Three.js 3D Spatial Radar plotting indexed probate parcels by real Haversine distance and bearing.',
+      'Every spatial card displays AVM, equity percentage, case number, state-localized TCPA/privacy notices, voice/text note capture, and 1-tap Save to Pipeline.',
+    ],
+  },
+  {
+    id: 'zero-api-bff-security',
+    category: 'Privacy & Disclosures',
+    title: 'Zero-External-API Self-Hosted Core & BFF Source Protection',
+    body: 'Prob8 runs with self-hosted fonts, offline US ZCTA/county geocoding, internal vector map tiles, built-in PDF mail-merge generation, and server-side BFF calculation isolation.',
+    steps: [
+      'Proprietary underwriting math, motivation scoring, Buy-Box matching, and route optimization execute strictly inside authenticated /api/engine/* endpoints.',
+      'Sessions use signed HttpOnly cookies with rotating refresh tokens, scrypt salted password hashes, optional TOTP 2FA, and append-only SOC 2 / ISO 27001 audit logging.',
+      'Admin operations run inside an isolated founder-only bundle gated behind server-verified RBAC so regular workspaces never download admin UI assets.',
+    ],
+  },
+  {
+    id: 'mcp-openapi-agent-bridge',
+    category: 'Affiliate & Admin Deployment',
+    title: 'AI Discoverability, OpenAPI 3.1 & Scoped MCP Bridge',
+    body: 'Public pages publish clean semantic HTML, /llms.txt, /llms-full.txt, /sitemap.xml, and /robots.txt while private workspace routes remain strictly gated and noindex.',
+    steps: [
+      'Public LLM/search crawlers read concise and full documentation at /llms.txt and /llms-full.txt without hitting empty client shells.',
+      'Machine-readable API definitions live at /api/openapi.json and /.well-known/mcp.json (authenticated scoped tool catalog).',
+      'Authenticated agents execute approved tools via POST /api/mcp with RBAC checks, rate limiting, and audit-log recording.',
     ],
   },
 ];

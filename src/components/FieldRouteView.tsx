@@ -6,6 +6,7 @@ import {
   MapPin,
   Navigation,
   Plus,
+  Radio,
   Route,
   Trash2,
   UserPlus,
@@ -15,11 +16,14 @@ import { apiFetch } from '../services/dataService';
 import { formatCurrency, formatDateShort } from '../utils/formatters';
 import { optimizeRouteRemote } from '../services/engineClient';
 import { OpenMap, type OpenMapMarker } from './OpenMap';
+import { SpatialArHud } from './SpatialArHud';
 
 interface FieldRouteViewProps {
   stops: FieldRouteStop[];
   pipelineDeals: PipelineDeal[];
   searchedProperties: PropertyRecord[];
+  userHomeState?: string;
+  onSavePropertyToPipeline?: (property: PropertyRecord, note?: string) => void;
   onPinCurrentGps: (input: {
     lat: number;
     lng: number;
@@ -58,6 +62,8 @@ export const FieldRouteView: React.FC<FieldRouteViewProps> = ({
   stops,
   pipelineDeals,
   searchedProperties,
+  userHomeState = 'OH',
+  onSavePropertyToPipeline,
   onPinCurrentGps,
   onAddPropertyStop,
   onRemoveStop,
@@ -74,6 +80,7 @@ export const FieldRouteView: React.FC<FieldRouteViewProps> = ({
   const [geoMessage, setGeoMessage] = useState<string | null>(null);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
   const [propertyToImportId, setPropertyToImportId] = useState('');
+  const [showArHud, setShowArHud] = useState(false);
   const [routePlan, setRoutePlan] = useState<{
     totalDistanceMiles: number;
     totalEstMinutes: number;
@@ -219,38 +226,50 @@ export const FieldRouteView: React.FC<FieldRouteViewProps> = ({
             </p>
           </div>
 
-          {stops.length > 0 && (
-            <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-              {stops.length > 1 && onReorderStops && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => setShowArHud(true)}
+              data-agent-action="field.open_spatial_ar"
+              data-testid="launch-spatial-ar-btn"
+              className="inline-flex shrink-0 h-10 items-center gap-2 rounded-xl border border-[#0B6B56]/40 bg-[#E8FAF4] dark:bg-[#0E1B2E] px-4 text-xs font-semibold text-[#0B6B56] dark:text-[#8DF4D6] hover:bg-[#d6f5ea] dark:hover:bg-[#142740] whitespace-nowrap"
+            >
+              <Radio className="h-4 w-4" />
+              Spatial AR HUD
+            </button>
+            {stops.length > 0 && (
+              <>
+                {stops.length > 1 && onReorderStops && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await optimizeRouteRemote(stops);
+                      if (!res) {
+                        setGeoMessage('Unable to optimize route right now. Sign in and try again.');
+                        return;
+                      }
+                      onReorderStops(res.ordered);
+                      setGeoMessage(`Sorted ${res.ordered.length} stops (~${res.totalDistanceMiles} mi shortest loop).`);
+                      void handleComputeTurnByTurn(res.ordered);
+                    }}
+                    className="inline-flex shrink-0 h-10 items-center gap-2 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-4 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Route className="h-4 w-4 text-[#0B6B56] dark:text-[#8DF4D6]" />
+                    Optimize Order
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={async () => {
-                    const res = await optimizeRouteRemote(stops);
-                    if (!res) {
-                      setGeoMessage('Unable to optimize route right now. Sign in and try again.');
-                      return;
-                    }
-                    onReorderStops(res.ordered);
-                    setGeoMessage(`Sorted ${res.ordered.length} stops (~${res.totalDistanceMiles} mi shortest loop).`);
-                    void handleComputeTurnByTurn(res.ordered);
-                  }}
-                  className="inline-flex shrink-0 h-10 items-center gap-2 rounded-xl border border-[#E2EBEB] dark:border-[#172A46] bg-white dark:bg-[#050911] px-4 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  disabled={isPlanningRoute || stops.length < 2}
+                  onClick={() => void handleComputeTurnByTurn(stops)}
+                  className="inline-flex shrink-0 h-10 items-center gap-2 rounded-xl bg-[#08101C] dark:bg-[#4ECBA8] dark:text-[#050911] px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                 >
-                  <Route className="h-4 w-4 text-[#0B6B56] dark:text-[#8DF4D6]" />
-                  Optimize Order
+                  <Compass className="h-4 w-4" />
+                  {isPlanningRoute ? 'Calculating...' : 'Generate Route Legs'}
                 </button>
-              )}
-              <button
-                type="button"
-                disabled={isPlanningRoute || stops.length < 2}
-                onClick={() => void handleComputeTurnByTurn(stops)}
-                className="inline-flex shrink-0 h-10 items-center gap-2 rounded-xl bg-[#08101C] dark:bg-[#4ECBA8] dark:text-[#050911] px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
-              >
-                <Compass className="h-4 w-4" />
-                {isPlanningRoute ? 'Calculating...' : 'Generate Route Legs'}
-              </button>
-            </div>
-          )}
+              </>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center border-t border-slate-100 dark:border-slate-800 pt-3">
@@ -516,6 +535,28 @@ export const FieldRouteView: React.FC<FieldRouteViewProps> = ({
             )}
           </div>
         </div>
+      )}
+      {showArHud && (
+        <SpatialArHud
+          properties={
+            [...pipelineDeals.map((d) => d.property), ...searchedProperties].filter(
+              (p, idx, arr) => arr.findIndex((x) => x.id === p.id) === idx
+            )
+          }
+          userHomeState={userHomeState}
+          onSaveToPipeline={(property, note) => {
+            if (onSavePropertyToPipeline) {
+              onSavePropertyToPipeline(property, note);
+            } else {
+              onAddPropertyStop(property, 'Probate Lead');
+            }
+          }}
+          onOpenDossier={(property) => {
+            setShowArHud(false);
+            onOpenDossier(property);
+          }}
+          onClose={() => setShowArHud(false)}
+        />
       )}
     </div>
   );

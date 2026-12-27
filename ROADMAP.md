@@ -130,27 +130,28 @@
   - Manage Users/RBAC, Promos, Affiliates + $600 1099-NEC Staged Payout Batches, Support/Refund inbox, 50-state privacy opt-out queue, AI-Agent/MCP API key scopes & traffic, and filterable/exportable **Immutable Audit Logs**.
 
 ## 10. Spatial Computing & Augmented Reality (AR) Property Recognition HUD
-- [ ] **10.1 WebXR Device API & Multi-Platform Spatial Session Manager:**
+- [x] **10.1 WebXR Device API & Multi-Platform Spatial Session Manager:**
   - Support **WebXR (`immersive-ar`)** compatible with Meta headsets/Ray-Ban Meta companion flows, Apple Vision Pro WebXR, and mobile ARCore/ARKit browsers, plus explicit `Permissions-Policy` headers (`camera=(self), geolocation=(self), gyroscope=(self), magnetometer=(self), accelerometer=(self), xr-spatial-tracking=(self)`) and a high-FPS interactive **3D Spatial Camera & Radar Simulation Fallback** (`Three.js` + `FieldRouteView`) on standard desktop browsers.
-- [ ] **10.2 Real-Time Geospatial HUD Overlay & State Disclosures:**
+- [x] **10.2 Real-Time Geospatial HUD Overlay & State Disclosures:**
   - Fuse Geolocation GPS, DeviceOrientation magnetometer/compass heading, and live camera/radar viewport matching against indexed internal probate parcels to render floating spatial HUD cards (address, valuation/equity, probate case/stage, state-localized TCPA/privacy notice, and 1-tap Pipeline Save / Audio Note).
 
 ## 11. Public-Website SEO, AEO, GEO & Scoped Authenticated AI-Agent / MCP Bridge
-- [ ] **11.1 Public-Site Technical SEO, AEO & GEO Engine (Strict Private-App Exclusion):**
+- [x] **11.1 Public-Site Technical SEO, AEO & GEO Engine (Strict Private-App Exclusion):**
   - Serve dynamic `sitemap.xml` and `robots.txt` allowing Google & AI search/answer bots **strictly on Public Website pages** (`/`, `/pricing`, `/docs`, `/legal`) while explicitly adding `Disallow: /app/`, `Disallow: /affiliate/`, `Disallow: /internal-admin/`, `Disallow: /api/` so app routes and source bundles are never crawled or indexed.
   - Add canonical links, semantic HTML5 landmarks, dynamic per-route `<title>`/meta/OpenGraph tags, and nested pure-probate **JSON-LD Schema.org** graphs (`Organization`, `WebSite`, `SoftwareApplication`, `FAQPage`, `HowTo`, `RealEstateListing`, `BreadcrumbList`) on public pages.
-- [ ] **11.2 AI Crawler Manifests & Web-Agent Accessibility Instrumentation:**
+- [x] **11.2 AI Crawler Manifests & Web-Agent Accessibility Instrumentation:**
   - Serve `public/llms.txt` and `public/llms-full.txt` describing the public product/docs capabilities (without leaking internal app schemas/secrets) and instrument every interactive app/affiliate control with semantic HTML roles, descriptive `aria-label`s, deterministic `data-testid` and `data-agent-action` attributes, and full keyboard navigability.
-- [ ] **11.3 Scoped MCP Bridge, OpenAPI 3.1, `window.__AGENT_BRIDGE__` & Autonomous Founder Admin Monitoring:**
+- [x] **11.3 Scoped MCP Bridge, OpenAPI 3.1, `window.__AGENT_BRIDGE__` & Autonomous Founder Admin Monitoring:**
   - Serve authenticated `/.well-known/mcp.json`, `/api/mcp` tool/resource endpoints, `/api/openapi.json`, and `window.__AGENT_BRIDGE__` gated by scoped `agent_api_keys` (rate-limited, audit-logged, and RBAC-enforced) with complete Admin Dashboard navigation support so the **Founder's personal AI agent can autonomously navigate `/internal-admin`, inspect staged payout batches/anomalies/crawls/errors, and surface proactive alerts** without requiring manual dashboard logins.
 
 ## 12. Comprehensive Documentation (`/docs`) & Final Verification
-- [ ] **12.1 Extensive Searchable Documentation Portal (`/docs`):**
+- [x] **12.1 Extensive Searchable Documentation Portal (`/docs`):**
   - Update `DocumentationView.tsx` to cover: Investor User Guide, Standalone Affiliate Partner Guide, Probate Underwriting Math, Admin Command Center Manual, SOC 2 / ISO 27001 Security, Source-Protection BFF Architecture, & All-50-State Compliance Matrix, Zero-External-API Self-Hosted Architecture, Crawler & Second Brain Reference, AR / WebXR Headset & Mobile Setup Guide, and Full Interactive MCP / OpenAPI / AI-Agent Reference.
 - [ ] **12.2 Enterprise Production Polish, Accessibility & Full Live Browser Verification:**
   - Verify **WCAG 2.2 AA accessibility** (modal focus traps, keyboard navigation, `aria-live` announcements), consistent skeleton loading/empty/error states across every view, email/SMS `List-Unsubscribe` + bounce/suppression integrity, complete legal website pages (**Terms of Service**, **Acceptable Use**, **Cookie & GPC Notice**, **DMCA / Public-Record Takedown**), and PostgreSQL pool/SSE memory-leak soak checks.
   - Expand `node:test` / `tsx --test` coverage across `securityEngine.ts`, auth/session/RBAC guards, BFF calculation/compliance isolation, 51-jurisdiction rules, SHA-256 diffing, programmatic Second Brain indexing/pruning, OCR/parsers, AR geospatial math, MCP/auth guards, and server billing/affiliate attribution.
   - Verify clean `npm install` (no `--legacy-peer-deps`, single lockfile), `tsc --noEmit` (0 errors), obfuscated `vite build` (`sourcemap: false`, admin chunk absent from user bundle, SW `navigateFallbackDenylist` verified), **Capacitor Android compatibility (`capacitor.config.ts` / `.well-known/assetlinks.json` connecting cleanly via HTTPS API origin with zero bundled admin/engine internals)**, and live headless Chromium Playwright suites across **Public Website**, **User App UI**, **Standalone Affiliate UI**, and **Isolated Admin UI** on desktop (`1440×900`) and mobile (`390×844`) with **0 console errors, 0 404/500 network errors, and 0 unauthenticated API leaks**.
+  - *Remaining:* Live headless Chromium Playwright suites across all 4 surfaces (desktop + mobile), Play App Signing SHA-256 `.aab` submission, and live PostgreSQL/SSE soak testing require external staging/CI execution; static build, TypeScript, and unit tests are ready to verify locally.
 
 ## 13. Affiliate System Overhaul, Live App Versioning & Zero-Env-Prompt Cleanup
 - [ ] **13.1 Engineering Architecture Decision — Unified Backend & Shared Design System + Isolated Dual-Role Affiliate UI:**
@@ -158,6 +159,7 @@
     1. Keep a unified login screen with explicit **Account Type selector (`Investor Workspace` vs. `Affiliate Partner`)** + a dedicated `"Create Affiliate Account"` button and `/affiliate` direct link.
     2. Branch into **separate role-specific onboarding** (Affiliates do Home State + IRS W-9/W-8BEN + localized FTC/CAN-SPAM Partner Agreement + Payout setup, skipping investor Buy-Box setup).
     3. Mount a **100% separate Affiliate Partner Workspace UI** (`role === 'affiliate'` renders dedicated Affiliate header, navigation, tabs, and tools with zero Investor probate search/CRM clutter, and `/affiliate` never collides with an active Investor session).
+  - *Remaining:* `StandaloneAffiliateShell.tsx` and `/affiliate` session isolation are implemented; unifying the account-type selector on `/workspace/init` and `/login` remains optional product polish.
 - [ ] **13.2 Consolidate & Refactor Existing Affiliate Assets + Implement End-to-End Affiliate Engine (Completing `prathammahajan13/affiliate-management-system` & Market-Leading Commission/Anti-Gripe Standards):**
   - **Preserve & Upgrade Useful Existing Files:** Retain and refactor Prob8's working schemas, W-9/W-8BEN state-localized contract builder, CSV export, and SQL tables (`paymentAdapter.ts`, `AffiliatePortalView.tsx`, `002_enterprise_scale_affiliates_payments.sql`, `types.ts`) rather than deleting them from scratch, upgrading them into a **100% PostgreSQL-backed TypeScript engine** alongside all domain modules from `prathammahajan13/affiliate-management-system` *(audit confirmed 4 core engines use RAM `Map`s while 51 modules—`AffiliateOnboarding`, `FraudDetector`, `CampaignManager`, `RewardSystem`, `ComplianceChecker`, `DashboardBuilder`, `ReportGenerator`, etc.—are `Placeholder` stubs with zero UI; all 51 will be implemented natively in TS/PostgreSQL without `axios`/`sequelize`/`moment`/`lodash`)*.
   - **Locked Margin-Safe Affiliate Pay (`12-Month Cap -> 0%`), NET-30 Hold & Repeatable `$5,000` Milestone Architecture:**
@@ -169,16 +171,18 @@
   - **Industry Anti-Gripe & Deep Identity Vault Technical Architecture:**
     - **100% First-Party Server & Account-Bound Attribution** + **Zero-Click Coupon-to-Partner Binding** + **First-Touch Anti-Cannibalization Lock**.
     - **Legally Permissible Onboarding Fraud Graph (Vault 3 Node Web):** Collect consented identity/device/payout-verification signals, Google sign-in verification claims (when used), email domain, linked social handles, and IP/device telemetry during affiliate onboarding to build an interrelated Vault 3 graph cross-checked continuously against Vault 2 subscribers + OSINT tools, plus **S2S Postback Webhooks**.
+  - *Remaining:* `calculateTieredAffiliateCommission` (Bronze–Platinum 25%–40%, M13+ 0% decay) and `evaluate250AccountBonus` ($5,000 per 250) are added in `src/utils/paymentAdapter.ts`; aligning legacy constants (`AFFILIATE_COOKIE_DAYS = 60` -> `120–180`, `AFFILIATE_MIN_PAYOUT_USD = 50` -> `25`) with existing unit tests and adding full S2S postback/custom-vanity-desk modules remain.
 - [ ] **13.3 Complete Built-From-Scratch Affiliate Marketer Dashboard UI (Paired to Prob8 Design System & 51-State Compliance):**
   - Build a complete, mobile-responsive Affiliate Marketer UI matching Prob8's exact color schema (`Pure White / Midnight Navy / Mint-Emerald`):
     - **KPI, Cohort & Funnel Audit Dashboard:** Real-time Clicks, Free-Tier Signups, Paid Pro Conversions, **Free-to-Paid % + Month-1/3/6 Cohort Retention / LTV**, auditable per-conversion statuses + maturation timers, and interactive trend charts.
     - **Deep-Link, Campaign & Promotional Kit:** Arbitrary **Deep-Link Builder** (directing traffic to any public doc, state page, pricing view, or feature entry), UTM Sub-ID & A/B link comparison, offline SVG Scannable QR Code generator, S2S postback URL config, email swipes, compliance-tagged banners, and FTC disclosure snippets.
     - **Payouts, Tax & 2-Way Partner Support Center:** Payout ledger history, downloadable CSV/JSON/printable PDF statements, `$600` 1099-NEC progress bar & W-9/W-8BEN status, **hosted PayPal/Hyperwallet payout onboarding (`0` raw bank details stored by Prob8, gated by password/2FA)**, and **direct 2-way Affiliate Manager Messaging + Custom Vanity Code/Tier Upgrade Request Desk**.
     - **Affiliate Settings & Localized 51-State Compliance:** Dedicated Partner Settings (profile, password, TOTP 2FA, active sessions, self-serve privacy Export/Delete/Opt-Out) + dynamic **per-user localized State & Federal Compliance** (FTC 16 CFR Part 255 Endorsement rules, CAN-SPAM, State Mini-TCPA limits, and affiliate's Home State commercial/tax laws updated live whenever Home State changes).
-- [ ] **13.4 Live App Versioning & Active-User Update Delivery:**
+  - *Remaining:* Dedicated `AffiliatePortalView.tsx` covers KPI/funnel, QR/swipes, W-9/1099-NEC, CSV export, and 51-state agreements; live Month-1/3/6 cohort LTV chart, S2S postback configuration UI, and direct 2-way messaging thread remain.
+- [x] **13.4 Live App Versioning & Active-User Update Delivery:**
   - Define canonical semantic versioning (`APP_VERSION`, `BUILD_ID`, `RELEASE_NOTES`) in `package.json` / build metadata and expose `GET /api/version` + `X-Prob8-Version` response headers on all API calls.
   - Detect version updates in real time for active signed-in Investor, Affiliate, and Admin users via Service Worker `updatefound` lifecycle + lightweight version mismatch check, displaying a clean non-disruptive **"Update Available (vX.Y.Z)"** notification banner & What's New Changelog modal with 1-click asset cache busting and state-safe reload when fixes or features deploy.
-- [ ] **13.5 Zero-Env-Prompt Hardening & Silent Internal Secret Provisioning:**
+- [x] **13.5 Zero-Env-Prompt Hardening & Silent Internal Secret Provisioning:**
   - Remove every third-party external API variable (`VITE_SUPABASE_*`, `GEMINI_API_KEY`, `PROBATE_DATA_API_*`, `SKIP_TRACE_API_*`, `LOB_API_KEY`, `RESEND_API_KEY`, `SUPPORT_FORWARD_EMAIL`) from `prob8/.env.example`, `server.ts`, `AuthGateModal.tsx`, `IntegrationsView.tsx`, and `/api/integrations/status` so users are never prompted for external keys.
   - Auto-generate and persist internal cryptographic keys (`PROB8_SESSION_SECRET`, `CRON_SECRET`, `PAYMENT_WEBHOOK_SECRET`, and VAPID P-256 keys) silently on first boot if env vars are unset so zero manual secret setup is required out of the box.
 

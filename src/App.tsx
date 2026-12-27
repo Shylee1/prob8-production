@@ -33,7 +33,9 @@ import { TopBar, type AppView } from './components/TopBar';
 import { fetchNotificationsSince, markNotificationsRead } from './services/notificationsClient';
 import { getUsStateOption, isValidUsStateCode } from './utils/usStates';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useAppVersion } from './hooks/useAppVersion';
 import { useSavedPropertySync, type DealDeltaResult } from './hooks/useSavedPropertySync';
+import { registerAgentBridge } from './utils/agentBridge';
 import {
   apiFetch,
   buildPartnerHandle,
@@ -260,6 +262,7 @@ export default function App() {
   // Active signed-in user verified cleanly by backend HttpOnly session / refresh rotation
   const [activeUser, setActiveUser] = useState<RegisteredUserRecord | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true);
+  const { currentVersion, updateAvailable, applyUpdate, dismissUpdate } = useAppVersion();
 
   // Per-user Workspace Snapshot
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
@@ -332,6 +335,16 @@ export default function App() {
 
   // Navigation & Modal states
   const [activeView, setActiveView] = useState<AppView>('discover');
+
+  // Scoped client AI-Agent bridge (§11.3)
+  useEffect(() => {
+    if (!activeUser) return;
+    return registerAgentBridge({
+      version: currentVersion || '1.0.0',
+      getCurrentView: () => activeView,
+      navigate: (view) => setActiveView(view),
+    });
+  }, [activeUser, activeView, currentVersion]);
   const [mobileDiscoverPane, setMobileDiscoverPane] = useState<'list' | 'map'>('list');
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [dossierPropertyId, setDossierPropertyId] = useState<string | null>(null);
@@ -1634,6 +1647,7 @@ export default function App() {
       maoEstimate?: number;
       projectedCashFlow?: number;
       strategyLabel?: string;
+      notes?: string;
     }
   ) => {
     updateWorkspace((prev) => {
@@ -1649,7 +1663,7 @@ export default function App() {
         maoEstimate: underwritingPatch?.maoEstimate,
         projectedCashFlow: underwritingPatch?.projectedCashFlow,
         strategyLabel: underwritingPatch?.strategyLabel,
-        notes: '',
+        notes: underwritingPatch?.notes ?? '',
         property,
         createdAt: now,
         updatedAt: now,
@@ -2952,6 +2966,10 @@ export default function App() {
               stops={workspace.fieldRouteStops}
               pipelineDeals={workspace.pipelineDeals}
               searchedProperties={properties}
+              userHomeState={workspace.profile.homeState}
+              onSavePropertyToPipeline={(property, note) =>
+                handleSaveToPipeline(property, 'New Probate Lead', note ? { notes: note } : undefined)
+              }
               onPinCurrentGps={handlePinCurrentGps}
               onAddPropertyStop={handleAddPropertyStop}
               onRemoveStop={handleRemoveStop}
@@ -3124,6 +3142,39 @@ export default function App() {
             setDossierPropertyId(p.id);
           }}
         />
+        {updateAvailable && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border border-[#0B6B56]/40 bg-[#08101C] px-4 py-3 text-white shadow-xl flex items-center justify-between gap-3"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#8DF4D6]">
+                Update Available (v{updateAvailable.version})
+              </p>
+              <p className="text-[11px] text-slate-300 truncate">
+                {updateAvailable.releaseNotes[0] || 'New improvements are ready.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={applyUpdate}
+                className="rounded-lg bg-[#0B6B56] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0d8268]"
+              >
+                Reload
+              </button>
+              <button
+                type="button"
+                onClick={dismissUpdate}
+                aria-label="Dismiss update notification"
+                className="rounded-lg p-1 text-slate-400 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
   );
 

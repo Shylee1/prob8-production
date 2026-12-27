@@ -293,3 +293,59 @@ export function extractReferralParams(search: string): ReferralAttribution {
   };
 }
 
+export interface TieredAffiliateCommissionResult {
+  tier: 'Bronze' | 'Silver' | 'Gold' | 'Platinum';
+  ratePct: number;
+  commissionUsd: number;
+  tierMilestoneBonusUsd: number;
+  decayedToZero: boolean;
+}
+
+/**
+ * Margin-safe affiliate schedule (§13.2):
+ * Months 1–12 active paid lifecycle -> Bronze (0–24) 25%, Silver (25–74) 30% (+$250),
+ * Gold (75–199) 35% (+$500), Platinum (200+) 40% (+$1,000). Month 13+ decays to 0%.
+ */
+export function calculateTieredAffiliateCommission(
+  activePaidCount: number,
+  grossUsd: number,
+  billingCycleNumber: number
+): TieredAffiliateCommissionResult {
+  const count = Math.max(0, Math.floor(activePaidCount));
+  const tier: TieredAffiliateCommissionResult['tier'] =
+    count >= 200 ? 'Platinum' : count >= 75 ? 'Gold' : count >= 25 ? 'Silver' : 'Bronze';
+  const ratePct =
+    tier === 'Platinum' ? 40 : tier === 'Gold' ? 35 : tier === 'Silver' ? 30 : 25;
+  const tierMilestoneBonusUsd =
+    count === 200 ? 1000 : count === 75 ? 500 : count === 25 ? 250 : 0;
+
+  if (billingCycleNumber > 12 || grossUsd <= 0) {
+    return {
+      tier,
+      ratePct: 0,
+      commissionUsd: 0,
+      tierMilestoneBonusUsd: 0,
+      decayedToZero: billingCycleNumber > 12,
+    };
+  }
+
+  return {
+    tier,
+    ratePct,
+    commissionUsd: Number(((grossUsd * ratePct) / 100).toFixed(2)),
+    tierMilestoneBonusUsd,
+    decayedToZero: false,
+  };
+}
+
+export function evaluate250AccountBonus(params: {
+  netRetainedThreePlusCycles: number;
+  alreadyPaidMilestones: number;
+}): { eligibleMilestones: number; bonusUsd: number } {
+  const totalMilestones = Math.floor(Math.max(0, params.netRetainedThreePlusCycles) / 250);
+  const eligibleMilestones = Math.max(0, totalMilestones - Math.max(0, params.alreadyPaidMilestones));
+  return {
+    eligibleMilestones,
+    bonusUsd: eligibleMilestones * 5000,
+  };
+}
