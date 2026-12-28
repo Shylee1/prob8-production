@@ -302,41 +302,13 @@ async function runCourthouseSyncAndPurge(
     };
   }
 
-  let liveAdded: number | undefined;
-  let liveUpdated: number | undefined;
-  let livePurgedCases: string[] | undefined = options?.livePurgedCases;
-  let sourceMode: 'live_courthouse_feed' | 'hybrid_assessor_engine' | 'no_ingestion' = 'no_ingestion';
-
-  const feedUrl = process.env.PROBATE_DATA_API_URL?.trim();
-  if (feedUrl && isSafeExternalWebhookUrl(feedUrl).safe) {
-    try {
-      const headers: Record<string, string> = { Accept: 'application/json' };
-      if (process.env.PROBATE_DATA_API_KEY?.trim()) {
-        headers.Authorization = `Bearer ${process.env.PROBATE_DATA_API_KEY.trim()}`;
-      }
-      const resp = await fetch(feedUrl, { headers, signal: AbortSignal.timeout(4000) });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          newCount?: number;
-          updatedCount?: number;
-          purgedCases?: string[];
-        };
-        if (typeof data.newCount === 'number') liveAdded = data.newCount;
-        if (typeof data.updatedCount === 'number') liveUpdated = data.updatedCount;
-        if (Array.isArray(data.purgedCases)) livePurgedCases = data.purgedCases.map(String);
-      }
-    } catch {
-      // Fall back cleanly to deterministic nationwide courthouse & assessor cycle
-    }
-  }
-
   const storedProperties = await persistenceStore.getAllProperties();
   const runRecord = executeCourthouseSyncCycle(syncState, slotLabel, {
     timezone: options?.timezone || 'ALL',
-    sourceMode,
-    liveAdded: liveAdded ?? 0,
-    liveUpdated: liveUpdated ?? 0,
-    livePurgedCases: livePurgedCases ?? [],
+    sourceMode: 'no_ingestion',
+    liveAdded: 0,
+    liveUpdated: 0,
+    livePurgedCases: [],
     reenteredCases: options?.reenteredCases,
   });
   syncState.totalNationwideActive = Math.max(syncState.totalNationwideActive, storedProperties.length);
