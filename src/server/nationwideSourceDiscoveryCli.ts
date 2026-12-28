@@ -19,8 +19,9 @@ async function main(){
     WHERE provider IN ('socrata','arcgis_hub')
       AND authorization_status='approved_open_license'
       AND source_kind<>'unknown'
-      AND ($2='ALL' OR jurisdiction_timezone=$2)
+      AND ($2='ALL' OR jurisdiction_timezone=$2 OR ($2='ET' AND jurisdiction_timezone IS NULL))
     ORDER BY last_success_at NULLS FIRST, discovered_at ASC LIMIT $1`,[max,tz]);
+  if(!sources) throw new Error('Database query did not return source registry rows.');
   const results=[];
   for(const row of sources.rows){
     try{
