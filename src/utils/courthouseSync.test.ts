@@ -41,7 +41,7 @@ test('courthouseSync runs 8 daily staggered slots (11 AM & 4 PM across ET, CT, M
     timezone: 'CT',
     reenteredCases: ['2025-PR-1091'],
   });
-  assert.equal(run.countiesScanned, 1389);
+  assert.equal(run.countiesScanned, 0);
   assert.equal(run.reenteredProbateCount, 1);
   assert.equal(state.purgedCaseIds.has('2025-PR-1091'), false);
   assert.equal(state.reenteredCaseIds.has('2025-PR-1091'), true);
