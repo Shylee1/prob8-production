@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { queryPg, isPostgresConfigured } from './postgresPool.ts';
 import { US_STATES } from '../utils/usStates.ts';
+import { isSafeExternalWebhookUrl } from '../utils/webhookSecurity.ts';
 
 type Provider = 'arcgis_hub' | 'socrata';
 type SourceKind = 'probate_docket' | 'estate_notice' | 'assessor_parcel' | 'recorder_deed' | 'tax_roll' | 'gis' | 'unknown';
@@ -72,10 +73,20 @@ function socrataCandidate(item: any, query: string): Candidate | null {
     attribution:String(item.metadata?.attribution || ''), discoveryQuery:query, metadata:item };
 }
 async function getJson(url: string): Promise<any> {
-  const response = await fetch(url, { headers:{Accept:'application/json','User-Agent':UA}, signal:AbortSignal.timeout(TIMEOUT) });
+  const safe = safeHttpUrl(url);
+  if(!safe) throw new Error('Blocked unsafe or non-HTTPS source URL.');
+  const response = await fetch(safe, { headers:{Accept:'application/json','User-Agent':UA}, signal:AbortSignal.timeout(TIMEOUT), redirect:'error' });
   if ([401,403,429,503].includes(response.status)) throw new Error(`Source discovery paused on HTTP ${response.status} for ${new URL(url).hostname}`);
-  if (!response.ok) throw new Error(`Catalog returned HTTP ${response.status}`);
-  return response.json();
+  if (!response.ok) throw new Error(`Source returned HTTP ${response.status}`);
+  const contentType=response.headers.get('content-type')||'';
+  if(!contentType.toLowerCase().includes('json')){
+    const body=(await response.text()).slice(0,2000).toLowerCase();
+    if(/captcha|cloudflare|verify you are human|access denied|unusual traffic/.test(body)) throw new Error('Access challenge detected; source paused without attempting a bypass.');
+    throw new Error('Source returned a non-JSON response; collector stopped.');
+  }
+  const payload=await response.json();
+  if(payload?.error) throw new Error(`Source API error: ${String(payload.error.message||payload.error.code||'unknown')}`);
+  return payload;
 }
 async function discoverArcgis(query: string): Promise<Candidate[]> {
   const url = new URL('https://www.arcgis.com/sharing/rest/search');
@@ -266,13 +277,14 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
   if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by explicit open-license evidence.');
   const serviceUrl=new URL(String(source.api_url));serviceUrl.searchParams.set('f','json');
   const service=await getJson(serviceUrl.toString());
-  if(!Array.isArray(service.layers)) throw new Error('ArcGIS item is not a queryable Feature Service.');
+  const layers=[...(Array.isArray(service.layers)?service.layers:[]),...(Array.isArray(service.tables)?service.tables:[])];
+  if(layers.length===0) throw new Error('ArcGIS item is not a queryable Feature Service.');
   const run=await queryPg('INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id',[sourceId,mode]);
   if(!run) throw new Error('Could not create source ingestion run.');
   const runId=run.rows[0].id;
   let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
   try{
-    for(const layer of service.layers){
+    for(const layer of layers){
       const layerBase=`${String(source.api_url).replace(/\\/$/,'')}/${Number(layer.id)}`;
       const idsUrl=new URL(`${layerBase}/query`);
       idsUrl.searchParams.set('where','1=1');idsUrl.searchParams.set('returnIdsOnly','true');idsUrl.searchParams.set('f','json');
