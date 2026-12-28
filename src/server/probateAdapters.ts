@@ -1,5 +1,6 @@
 import type { CountyPortalRecord } from './persistenceStore.ts';
 import { US_STATES } from '../utils/usStates.ts';
+import { canAutomateSource, type CourtSourceId } from './sourceAccessPolicy.ts';
 
 /**
  * Policy invariant (§4.1):
@@ -479,8 +480,14 @@ export function buildBaselineCountyPortalRegistry(): CountyPortalRecord[] {
       probateSearchUrl: buildCountySearchUrl(adapter, labelCounty, st.code),
       assessorGisUrl: `https://duckduckgo.com/?q=${encodeURIComponent(`${st.name} county tax assessor GIS parcel lookup`)}`,
       publicNoticeUrl: `https://duckduckgo.com/?q=${encodeURIComponent(`${st.name} probate notice to creditors public notice`)}`,
-      crawlEnabled: true,
-      lastStatus: 'ready',
+      // Public search availability is not authorization for automated bulk collection.
+      // Keep every endpoint disabled until its exact terms, robots.txt, and written
+      // authorization (where required) have been verified in sourceAccessPolicy.ts.
+      crawlEnabled: canAutomateSource(adapter.adapterType as CourtSourceId, {
+        approved: false,
+        robotsAllowed: false,
+      }).allowed,
+      lastStatus: 'authorization_required',
       activeListingsCount: 0,
     };
   });
