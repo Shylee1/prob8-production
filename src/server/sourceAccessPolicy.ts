@@ -73,6 +73,7 @@ export interface SourceAuthorizationEvidence {
   robotsAllowed: boolean;
   termsReviewedAt?: string;
   authorizationReference?: string;
+  agreementVerified?: boolean;
 }
 
 export function canAutomateSource(
@@ -81,8 +82,9 @@ export function canAutomateSource(
 ): { allowed: boolean; reason: string } {
   const p = COURT_SOURCE_POLICIES[source];
   if (p.authorization === 'prohibited') return { allowed: false, reason: p.evidence };
-  if (p.authorization === 'agreement_required') return { allowed: false, reason: 'A current signed bulk-data agreement and approved credentials are required.' };
-  if (p.authorization !== 'approved' || !evidence.approved) return { allowed: false, reason: 'Endpoint-specific written authorization has not been verified.' };
+  if (p.authorization === 'agreement_required' && !evidence.agreementVerified) return { allowed: false, reason: 'A current signed bulk-data agreement and approved credentials are required.' };
+  if (p.authorization === 'pending_review') return { allowed: false, reason: 'Endpoint-specific terms and automation permission remain unreviewed.' };
+  if (!evidence.approved) return { allowed: false, reason: 'Endpoint-specific written authorization has not been verified.' };
   if (!evidence.termsReviewedAt || !evidence.authorizationReference) return { allowed: false, reason: 'Authorization evidence and review date are required.' };
   if (!evidence.robotsAllowed) return { allowed: false, reason: 'robots.txt does not permit this automated request.' };
   return { allowed: true, reason: 'Endpoint-specific authorization and robots policy verified.' };
