@@ -291,6 +291,7 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
 export async function collectApprovedArcgisSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
   if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
   const src=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!src) throw new Error('Database query did not return a source row.');
   const source=src.rows[0];
   if(!source) throw new Error(`Unknown source ${sourceId}`);
   if(source.provider!=='arcgis_hub') throw new Error('This collector only accepts ArcGIS sources.');
