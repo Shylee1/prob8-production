@@ -38,6 +38,10 @@ describe('court source authorization and conservative access controls', () => {
       approved: true, robotsAllowed: true, termsReviewedAt: '2026-12-28',
       authorizationReference: 'public website',
     }).allowed, false);
+    assert.equal(canAutomateSource('wcca', {
+      approved: true, robotsAllowed: true, termsReviewedAt: '2026-12-28',
+      authorizationReference: 'signed bulk agreement', agreementVerified: true,
+    }).allowed, true);
   });
 
   it('allows only explicit, documented authorization and robots permission', () => {
