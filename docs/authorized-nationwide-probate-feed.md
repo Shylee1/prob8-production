@@ -7,7 +7,7 @@ Prob8 does not depend on a commercial nationwide feed. Court and property source
 `GitHub Actions -> Node.js source workers -> Supabase PostgreSQL`
 
 - GitHub Actions runs the initial and recurring collection workers.
-- Workers connect directly to Supabase Postgres using `SUPABASE_DB_URL` (or the compatible `DATABASE_URL` secret).
+- Workers connect directly to Supabase Postgres using `SUPABASE_DB_URL` (or the compatible `DATABASE_URL` secret). For GitHub-hosted runners, use the Supabase **Session Pooler** connection string from the Dashboard Connect panel unless the project has IPv4 direct connectivity; standard GitHub-hosted runners are IPv4-only.
 - Workers write source observations, probate case events, property candidates, ingestion runs and reconciliation results directly into Supabase.
 - Vercel is not in the ingestion data path. No ingestion payload is committed into Git history; Supabase is the system of record.
 - GitHub Actions has plan- and repository-visibility-dependent minute/concurrency limits; it is not unlimited compute.
