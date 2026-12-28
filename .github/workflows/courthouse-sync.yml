@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DATABASE_URL: ${{ secrets.SUPABASE_DB_URL || secrets.DATABASE_URL }}
       CRON_SECRET: ${{ secrets.CRON_SECRET }}
       PROB8_APP_URL: ${{ secrets.PROB8_APP_URL }}
       NODE_ENV: production
@@ -93,11 +93,3 @@ jobs:
 
       - name: Run nationwide public-record source refresh
         run: npm run sync:nationwide -- --tz="${{ steps.meta.outputs.tz }}"
-
-      - name: Notify CRON_SECRET-guarded /api/county-sync cache refresher (optional)
-        if: env.PROB8_APP_URL != '' && env.CRON_SECRET != ''
-        run: |
-          curl --fail --silent --show-error -m 15 \
-            -H "Authorization: Bearer $CRON_SECRET" \
-            "${PROB8_APP_URL%/}/api/county-sync?tz=${{ steps.meta.outputs.tz }}&slot=$(node -e 'console.log(encodeURIComponent(process.argv[1]))' "${{ steps.meta.outputs.slot }}")" \
-            || true
