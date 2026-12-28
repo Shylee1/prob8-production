@@ -2,8 +2,25 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { buildSocrataPageUrl } from './nationwideSourceDiscovery.ts';
+import { buildBrowardDateWindows, buildBrowardSearchUrl } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
+  it('splits Broward date queries into inclusive windows no longer than 31 days',()=>{
+    const windows=buildBrowardDateWindows('2026-01-01','2026-02-02');
+    assert.deepEqual(windows,[
+      {from:'2026-01-01',to:'2026-01-31'},
+      {from:'2026-02-01',to:'2026-02-02'}
+    ]);
+  });
+  it('uses Broward probate court filters and disposition refresh endpoints',()=>{
+    const url=new URL(buildBrowardSearchUrl('search_disposition',{from:'2026-01-01',to:'2026-01-31'},2,'test-key','incremental'));
+    assert.equal(url.hostname,'api.browardclerk.org');
+    assert.equal(url.searchParams.get('court_type_code'),'PR');
+    assert.equal(url.searchParams.get('disposition_code'),'All');
+    assert.equal(url.searchParams.get('page_number'),'2');
+    assert.equal(url.searchParams.get('auth_key'),'test-key');
+  });
+
   it('uses a timestamp delta with a bounded overlap for recurring Socrata runs',()=>{
     const url=new URL(buildSocrataPageUrl('https://data.example.gov/resource/abcd-1234.json',0,'incremental','2026-12-28T12:00:00.000Z'));
     assert.equal(url.searchParams.get('$limit'),'500');
