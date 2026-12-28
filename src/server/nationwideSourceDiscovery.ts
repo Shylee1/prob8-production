@@ -157,7 +157,8 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
       jurisdiction_county=COALESCE(EXCLUDED.jurisdiction_county,public.data_sources.jurisdiction_county),
       jurisdiction_timezone=COALESCE(EXCLUDED.jurisdiction_timezone,public.data_sources.jurisdiction_timezone),
       license_name=EXCLUDED.license_name,license_url=EXCLUDED.license_url,terms_url=EXCLUDED.terms_url,
-      attribution=EXCLUDED.attribution,authorization_status=EXCLUDED.authorization_status,
+      attribution=EXCLUDED.attribution,
+      authorization_status=CASE WHEN public.data_sources.paused_reason IS NOT NULL THEN public.data_sources.authorization_status ELSE EXCLUDED.authorization_status END,
       source_metadata=EXCLUDED.source_metadata,last_checked_at=now()`,
       [id,item.provider,item.sourceKind,item.title,item.publisher,j.state,county,stateMeta?.timezone || null,item.domain,item.datasetUrl,item.apiUrl,item.externalId,item.licenseName,item.licenseUrl,item.termsUrl,item.attribution,authorization,item.discoveryQuery,JSON.stringify(item.metadata)]);
     insertedOrUpdated++; byKind[item.sourceKind]=(byKind[item.sourceKind]||0)+1;
