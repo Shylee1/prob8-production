@@ -6,6 +6,7 @@ type Provider = 'arcgis_hub' | 'socrata';
 type SourceKind = 'probate_docket' | 'estate_notice' | 'assessor_parcel' | 'recorder_deed' | 'tax_roll' | 'gis' | 'unknown';
 type Authorization = 'approved_open_license' | 'agreement_required' | 'prohibited' | 'pending_review';
 interface Candidate {
+  jurisdictionState?: string | null; jurisdictionCounty?: string | null; jurisdictionTimezone?: string | null;
   provider: Provider; sourceKind: SourceKind; title: string; publisher: string;
   domain: string; datasetUrl: string; apiUrl: string; externalId: string;
   licenseName: string; licenseUrl: string; termsUrl: string; attribution: string;
@@ -87,8 +88,8 @@ async function discoverSocrata(query: string): Promise<Candidate[]> {
   const json = await getJson(url.toString());
   return (json.results || []).map((x:any)=>socrataCandidate(x,query)).filter(Boolean) as Candidate[];
 }
-function jurisdiction(title: string, publisher: string): {state:string|null; county:string|null} {
-  const text = `${title} ${publisher}`;
+function jurisdiction(title: string, publisher: string, query = ''): {state:string|null; county:string|null} {
+  const text = `${title} ${publisher} ${query}`;
   const states: Record<string,string> = {Alabama:'AL',Alaska:'AK',Arizona:'AZ',Arkansas:'AR',California:'CA',Colorado:'CO',Connecticut:'CT',Delaware:'DE',Florida:'FL',Georgia:'GA',Hawaii:'HI',Idaho:'ID',Illinois:'IL',Indiana:'IN',Iowa:'IA',Kansas:'KS',Kentucky:'KY',Louisiana:'LA',Maine:'ME',Maryland:'MD',Massachusetts:'MA',Michigan:'MI',Minnesota:'MN',Mississippi:'MS',Missouri:'MO',Montana:'MT',Nebraska:'NE',Nevada:'NV', 'New Hampshire':'NH','New Jersey':'NJ','New Mexico':'NM','New York':'NY','North Carolina':'NC','North Dakota':'ND',Ohio:'OH',Oklahoma:'OK',Oregon:'OR',Pennsylvania:'PA','Rhode Island':'RI','South Carolina':'SC','South Dakota':'SD',Tennessee:'TN',Texas:'TX',Utah:'UT',Vermont:'VT',Virginia:'VA',Washington:'WA','West Virginia':'WV',Wisconsin:'WI',Wyoming:'WY'};
   for (const [name,code] of Object.entries(states)) if (new RegExp(`\\b${name}\\b`,'i').test(text)) return {state:code,county:null};
   return {state:null,county:null};
@@ -110,7 +111,7 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
       for (const provider of ['arcgis_hub','socrata'] as const) {
         const items = provider === 'arcgis_hub' ? await discoverArcgis(q) : await discoverSocrata(q);
         for (const item of items) {
-          const j = jurisdiction(item.title,item.publisher);
+          const j = jurisdiction(item.title,item.publisher,item.discoveryQuery);
           if (j.state && j.state !== state.code) continue;
           found.set(`${item.provider}:${item.domain}:${item.externalId}`,item);
         }
@@ -126,12 +127,12 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
     const authorization: Authorization = openLicense(item.licenseName,item.licenseUrl) ? 'approved_open_license' : 'pending_review';
     const id = `${item.provider}:${item.domain}:${item.externalId}`;
     await queryPg(`INSERT INTO public.data_sources
-      (id,provider,source_kind,title,publisher,jurisdiction_state,jurisdiction_county,domain,dataset_url,api_url,external_id,license_name,license_url,terms_url,attribution,authorization_status,discovery_query,source_metadata,last_checked_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,now())
+      (id,provider,source_kind,title,publisher,jurisdiction_state,jurisdiction_county,jurisdiction_timezone,domain,dataset_url,api_url,external_id,license_name,license_url,terms_url,attribution,authorization_status,discovery_query,source_metadata,last_checked_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,now())
       ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title,publisher=EXCLUDED.publisher,
       license_name=EXCLUDED.license_name,license_url=EXCLUDED.license_url,terms_url=EXCLUDED.terms_url,
       attribution=EXCLUDED.attribution,source_metadata=EXCLUDED.source_metadata,last_checked_at=now()`,
-      [id,item.provider,item.sourceKind,item.title,item.publisher,j.state,j.county,item.domain,item.datasetUrl,item.apiUrl,item.externalId,item.licenseName,item.licenseUrl,item.termsUrl,item.attribution,authorization,item.discoveryQuery,JSON.stringify(item.metadata)]);
+      [id,item.provider,item.sourceKind,item.title,item.publisher,j.state,county,stateMeta?.timezone || null,item.domain,item.datasetUrl,item.apiUrl,item.externalId,item.licenseName,item.licenseUrl,item.termsUrl,item.attribution,authorization,item.discoveryQuery,JSON.stringify(item.metadata)]);
     insertedOrUpdated++; byKind[item.sourceKind]=(byKind[item.sourceKind]||0)+1;
   }
   return {queries:queryCount,candidates:found.size,insertedOrUpdated,byKind};
@@ -155,25 +156,25 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
     while(pages<2000){
       const url=new URL(String(source.api_url));
       url.searchParams.set('$limit',String(PAGE_SIZE));url.searchParams.set('$offset',String(offset));
-      if(mode==='incremental') url.searchParams.set('$order',':updated_at DESC');
+      
       const rows=await getJson(url.toString());
       if(!Array.isArray(rows)) throw new Error('Socrata returned a non-array page.');
       pages++;received+=rows.length;
       for(let i=0;i<rows.length;i++){
         const row=rows[i];if(!row||typeof row!=='object'){rejected++;continue;}
         const externalId=socrataRecordId(row,offset+i);const hash=digest(row);
-        const result=await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256,source_record_updated_at)
+        const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+        await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256,source_record_updated_at)
           VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,NULLIF($8,'')::timestamptz)
-          ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true
-          WHERE public.source_observations.payload_sha256 IS DISTINCT FROM EXCLUDED.payload_sha256
-          RETURNING (xmax=0) AS was_inserted`,
+          ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true,source_record_updated_at=EXCLUDED.source_record_updated_at`,
           [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(row),hash,String(row.updated_at||'')]);
-        if(result.rowCount===0) unchanged++; else if(result.rows[0]?.was_inserted) inserted++; else updated++;
+        if(prior.rowCount===0) inserted++; else if(prior.rows[0].payload_sha256===hash) unchanged++; else updated++;
       }
       if(rows.length<PAGE_SIZE) break;
       offset+=rows.length;await wait(250);
     }
     await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
     await queryPg('UPDATE public.data_sources SET last_success_at=now(),consecutive_failures=0,paused_reason=NULL WHERE id=$1',[sourceId]);
     return {pages,received,inserted,updated,unchanged,rejected};
   } catch(error) {
