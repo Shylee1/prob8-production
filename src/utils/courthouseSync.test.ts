@@ -36,7 +36,7 @@ test('courthouseSync runs 8 daily staggered slots (11 AM & 4 PM across ET, CT, M
   assert.match(computeNextWeekdaySyncLabel(mon10amEt), /11:00 AM ET/);
 
   // A scheduler heartbeat records its planned slot without inventing source activity
-  const state = createInitialCourthouseState(153);
+  const state = createInitialCourthouseState(0);
   const run = executeCourthouseSyncCycle(state, slotCt16.slotLabel!, {
     timezone: 'CT',
     reenteredCases: ['2025-PR-1091'],
