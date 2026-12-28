@@ -305,7 +305,7 @@ async function runCourthouseSyncAndPurge(
   let liveAdded: number | undefined;
   let liveUpdated: number | undefined;
   let livePurgedCases: string[] | undefined = options?.livePurgedCases;
-  let sourceMode: 'live_courthouse_feed' | 'hybrid_assessor_engine' = 'hybrid_assessor_engine';
+  let sourceMode: 'live_courthouse_feed' | 'hybrid_assessor_engine' | 'no_ingestion' = 'no_ingestion';
 
   const feedUrl = process.env.PROBATE_DATA_API_URL?.trim();
   if (feedUrl && isSafeExternalWebhookUrl(feedUrl).safe) {
@@ -321,7 +321,6 @@ async function runCourthouseSyncAndPurge(
           updatedCount?: number;
           purgedCases?: string[];
         };
-        sourceMode = 'live_courthouse_feed';
         if (typeof data.newCount === 'number') liveAdded = data.newCount;
         if (typeof data.updatedCount === 'number') liveUpdated = data.updatedCount;
         if (Array.isArray(data.purgedCases)) livePurgedCases = data.purgedCases.map(String);
@@ -1899,6 +1898,16 @@ export function createProb8App(): Express {
     }
     if (plan === 'vip_lifetime' && !isAdmin) {
       res.status(403).json({ ok: false, error: 'VIP Lifetime is restricted to Founder Admin dashboard assignment only (no public checkout or codes).' });
+      return;
+    }
+
+    // Fail closed until a provider-backed checkout session and verified webhook are implemented.
+    // Never grant paid access or create a paid ledger entry from a client request alone.
+    if (plan === 'pro') {
+      res.status(503).json({
+        ok: false,
+        error: 'Paid checkout is temporarily unavailable because verified payment-provider checkout is not configured. No subscription or payment was created.',
+      });
       return;
     }
     const cleanPromo = promoCode ? String(promoCode).trim().toUpperCase() : undefined;
