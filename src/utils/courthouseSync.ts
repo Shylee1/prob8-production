@@ -243,7 +243,8 @@ export function executeCourthouseSyncCycle(
 ): CourthouseSyncRunRecord {
   const tz = options?.timezone || 'ALL';
   const tzSpec = US_SYNC_TIMEZONES.find((z) => z.id === tz);
-  const scannedCounties = tzSpec ? tzSpec.countyCount : TOTAL_US_COUNTIES;
+  const plannedCounties = tzSpec ? tzSpec.countyCount : TOTAL_US_COUNTIES;
+  const scannedCounties = options?.sourceMode && options.sourceMode !== 'no_ingestion' ? plannedCounties : 0;
 
   const purgedCases = options?.livePurgedCases ?? [];
   for (const c of purgedCases) {
