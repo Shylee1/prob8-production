@@ -19,6 +19,13 @@ const UA = 'Prob8 Public Records Research/1.0 (+https://prob8.app/data-methodolo
 const TIMEOUT = 25_000;
 const PAGE_SIZE = 500;
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+function retryAfterMs(value:string|null):number|null{
+  if(!value)return null;
+  const seconds=Number(value.trim());
+  if(Number.isFinite(seconds)&&seconds>=0)return Math.ceil(seconds*1000);
+  const date=Date.parse(value);
+  return Number.isFinite(date)?Math.max(0,date-Date.now()):null;
+}
 const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 
 function classify(text: string): SourceKind {
@@ -76,7 +83,7 @@ async function getJson(url: string): Promise<any> {
   const safe = safeHttpUrl(url);
   if(!safe) throw new Error('Blocked unsafe or non-HTTPS source URL.');
   const response = await fetch(safe, { headers:{Accept:'application/json','User-Agent':UA}, signal:AbortSignal.timeout(TIMEOUT), redirect:'error' });
-  if ([401,403,429,503].includes(response.status)) throw new Error(`Source discovery paused on HTTP ${response.status} for ${new URL(url).hostname}`);
+  if ([401,403,429,503].includes(response.status)) throw new Error(`SOURCE_PAUSE:${response.status}:${response.headers.get('retry-after')||''}:source ${new URL(url).hostname}`);
   if (!response.ok) throw new Error(`Source returned HTTP ${response.status}`);
   const contentType=response.headers.get('content-type')||'';
   if(!contentType.toLowerCase().includes('json')){
@@ -259,17 +266,22 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
       if(rows.length<PAGE_SIZE) break;
       offset+=rows.length;
       await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,String(offset)]);
-      await wait(250);
+      await wait(2000);
       if(pages>=2000) throw new Error("Socrata source exceeded the 1,000,000-row safety ceiling; checkpointed continuation is required.");
     }
     await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
     await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
-    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL WHERE id=$1',[sourceId]);
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
     return {pages,received,inserted,updated,unchanged,rejected};
   } catch(error) {
     const message=error instanceof Error?error.message:String(error);
+    const pause=message.match(/SOURCE_PAUSE:(401|403|429|503):([^:]*):/);
+    const challenge=/access challenge|non-json response/i.test(message);
+    const blocked=Boolean(pause&&(pause[1]==='401'||pause[1]==='403'))||challenge;
+    const retryMs=pause?retryAfterMs(pause[2]||null):null;
+    const nextEligible=blocked?'':new Date(Date.now()+Math.max(retryMs??(pause?60*60_000:15*60_000),15*60_000)).toISOString();
     await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
-    await queryPg(`UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2 WHERE id=$1`,[sourceId,message]);
+    await queryPg(`UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2,next_eligible_at=NULLIF($3,'')::timestamptz,authorization_status=CASE WHEN $4 THEN 'pending_review' ELSE authorization_status END WHERE id=$1`,[sourceId,message,nextEligible,blocked]);
     throw error;
   }
 }
