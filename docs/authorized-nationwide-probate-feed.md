@@ -9,77 +9,100 @@ Prob8 does not depend on a commercial nationwide feed. Court and property source
 - GitHub Actions runs the initial and recurring collection workers.
 - Workers connect directly to Supabase Postgres using `SUPABASE_DB_URL` (or the compatible `DATABASE_URL` secret).
 - Workers write source observations, probate case events, property candidates, ingestion runs and reconciliation results directly into Supabase.
-- Vercel is not in the ingestion data path. No ingestion payload is committed into Git history; the database is the system of record.
-- The existing timezone-staggered schedule remains the scheduler. GitHub Actions free minutes and concurrency limits still apply according to repository visibility and account plan.
+- Vercel is not in the ingestion data path. No ingestion payload is committed into Git history; Supabase is the system of record.
+- GitHub Actions has plan- and repository-visibility-dependent minute/concurrency limits; it is not unlimited compute.
 
 ## Fixed-source policy
 
-The source registry is populated by version-controlled migrations, not a live web search. Each source record includes:
-- official portal and search URLs;
-- source owner and jurisdiction;
-- adapter key and request method;
-- known query fields and pagination contract;
-- access terms and permission evidence;
-- published rate limit, if the provider actually publishes one;
-- internal conservative pacing, separately labeled from official limits;
-- coverage notes, research date, and source-specific operational state.
+The source registry is populated by version-controlled migrations, not a live web search. Each source record includes official portal/search URLs, owner, jurisdiction, adapter key, request method, query fields, access terms, permission evidence, published request limits, conservative internal pacing, coverage, research date and operational status.
 
-A source is not automatically collected just because it is publicly viewable. It is enabled only when its unattended retrieval method is documented and permitted. We do not invent provider limits. If no numeric rate limit is published, the registry records that fact and applies a conservative internal interval pending confirmation. HTTP 401/403/429/503, CAPTCHA or other access challenges pause the source; workers do not rotate IPs, spoof identities or bypass challenges.
+A source is not automatically collected just because it is publicly viewable. It is enabled only when its unattended retrieval method is documented and permitted. We do not invent provider limits. If no numeric rate limit is published, the registry records that fact and uses a conservative internal interval pending confirmation. HTTP 401/403/429/503, CAPTCHA or other access challenges pause the source; workers do not rotate IPs, spoof identities or bypass challenges.
 
-## Oklahoma sources researched and registered
+## Researched sources currently registered
 
-### 1. Oklahoma State Courts Network (OSCN)
+### Oklahoma
 
-- Official statewide docket search: https://www.oscn.net/dockets/Search.aspx
-- Court records landing page: https://www.oscn.net/dockets/Default.aspx
-- Official help: https://www.oscn.net/applications/oscn/simplehelp.asp?helpcontextid=5
-- Search controls documented on the official form: county/court, case number, party name, case type, filing date range and closed date range.
-- Probate case-type codes verified in the Oklahoma court-clerk handbook: `PB` (probate), `PMI` (probate miscellaneous), `PT` (trust), `PC` (conservatorship), `PG` (guardianship), and `WIL` (filing of wills).
-- Coverage: statewide participating district courts; official help says availability varies by county.
-- Access status: public search is confirmed; unattended automation permission, exact POST field names and numeric request limits are not published/verified. Current requests may encounter human verification. Registry status is `pending_review`; no challenge bypass or automated collector is enabled.
+**Oklahoma State Courts Network (OSCN)**
+- Search: https://www.oscn.net/dockets/Search.aspx
+- Official landing page: https://www.oscn.net/dockets/Default.aspx
+- Official AOC fees/reproduction notice: https://www.oscn.net/applications/oscn/DeliverDocument.asp?CiteID=464837
+- Official search controls: county/court, case number, party name, case type, filing date range and closed date range.
+- Probate case codes verified in the Oklahoma court-clerk handbook: `PB`, `PMI`, `PT`, `PC`, `PG`, `WIL`.
+- **Bulk status: prohibited.** The AOC notice expressly states bulk distribution of electronic case information is not allowed, citing *In the Matter of Public Access to Electronic Case Information*, 2009 OK 78. Public lookup does not grant bulk-collection permission. The portal may also issue human-verification challenges. The worker must not conduct unattended bulk searches.
 
-### 2. On Demand Court Records (ODCR / KellPro)
-
-- Public search: https://odcr.com/
+**On Demand Court Records (ODCR / KellPro)**
+- Search: https://odcr.com/
 - Terms: https://odcr.com/terms
-- Pricing and coverage description: https://odcr.com/pricing
+- Pricing: https://odcr.com/pricing
 - Court update status: https://webserver3.odcr.com/status
-- Public UI supports participating-court, party-name, party-type, case-type, case-number and filed-date-range search.
-- Critical access rule: ODCR Terms of Service prohibit automated access except through its API. ODCR's FAQ says the API is person-centric and asks interested entities to contact the provider. No API endpoint schema or rate limit is published on the public pages.
-- Registry status: `agreement_required`; do not automate the human UI. Obtain the provider's API specification, permitted commercial use, retention terms and numeric rate limits before activating the adapter.
+- Public search fields include court, party, party type, case type, case number and filing date range.
+- **Automation status: API only, person-centric.** Terms prohibit automated access except through the API. ODCR's official FAQ says its API is person-centric and that bulk distribution of large quantities is not available. Request the provider API contract for individual case refreshes; it is not a bulk new-case discovery source.
 
-### 3. Oklahoma County Clerk - Registrar of Deeds
+**Oklahoma County Clerk - Registrar of Deeds**
+- Official page: https://www.oklahomacounty.org/elected-offices/county-clerk/records
+- Confirms public online access to real-estate and UCC filings through the Clerk's linked OKCC.ONLINE service.
+- The Clerk warns records can lag actual recording and certain document types are unavailable online.
+- **Automation status: pending review.** No unattended query permission, form contract or numeric limit was found on the official page.
 
-- Official records page: https://www.oklahomacounty.org/elected-offices/county-clerk/records
-- The Clerk confirms public online access to real-estate and UCC filings through its linked OKCC.ONLINE service.
-- The Clerk warns that records can lag actual recording and that some document types are unavailable online.
-- Registry status: `pending_review`; unattended query permission, form contract and request limits are not documented on the official page.
-
-### 4. Tulsa County Assessor
-
+**Tulsa County Assessor**
 - Official site: https://assessor.tulsacounty.org/
-- Official records reproduction policy (revised September 26, 2025): https://assessor.tulsacounty.org/documents/info/RecordsReproductionPolicy/ReproductionPolicy.pdf
-- The policy says assessment/ownership data and parcel GIS exports can be requested in structured formats. Commercial custom extraction is billed at $50/hour with a one-hour minimum. The assessor is not the legal repository of ownership records; the County Clerk is.
-- Registry status: `agreement_required`; this is a records-request/data-export route, not an unattended public API.
+- Records reproduction policy (revised September 26, 2025): https://assessor.tulsacounty.org/documents/info/RecordsReproductionPolicy/ReproductionPolicy.pdf
+- Assessment/ownership exports and parcel GIS data can be requested in structured formats. Commercial custom extraction is $50/hour with a one-hour minimum. The assessor is not the legal repository of ownership records; the County Clerk is.
+- **Automation status: records request / paid custom export**, not an unattended public API.
 
-## Current adapter status
+### Indiana
 
-The Oklahoma source registry entries are real, researched endpoints with explicit operational statuses. They are not falsely marked as active collectors. OSCN's search form and current access challenge require confirmation of permitted unattended access and its exact request contract. ODCR explicitly requires its API for automation and the API contract must be obtained. County records pages do not publish a self-service bulk API or numeric query quota.
+**Indiana Odyssey Public Access (MyCase)**
+- Search: https://public.courts.in.gov/mycase/
+- Official Terms: https://www.in.gov/courts/policies/tou-mycase/
+- Official terms expressly prohibit spiders, robots, intelligent agents, automated extraction/navigation and aggregation beyond ordinary single use. The public portal is not intended for commercial use; bulk access is a separate program.
+- **Automation status: prohibited on the public UI.** Do not attempt to automate MyCase. The separate bulk-data program must be evaluated independently.
 
-The existing Socrata/ArcGIS collectors remain available for individually researched sources, but generic internet-wide catalog discovery is disabled in the scheduled workflows. A source must have a fixed registry entry and explicit adapter key before the recurring worker can query it.
+### Wisconsin
 
-## Initial and recurring jobs
+**Wisconsin Circuit Court Access (WCCA / CCAP)**
+- Public search: https://wcca.wicourts.gov/case.html
+- Official REST agreement: https://www.wicourts.gov/courts/resources/docs/RESTagreementnonstateagency.pdf
+- The agreement confirms WCCA records include data entered by clerks or Registers in Probate in each county. REST downloads require a signed subscription. The non-state-agency agreement lists an annual fee of $6,250, requires subscriber website disclosure, and requires downstream records to be updated within seven days after each download.
+- **Automation status: signed subscription required.** Public numeric request-per-minute quota was not found; obtain current technical limits from CCAP. Data excludes sealed/confidential records and may not include pre-CCAP historical cases.
 
-- `npm run seed:sources`: apply the fixed source registry migrations and report registered sources; does not search the internet.
+### Nebraska
+
+**Nebraska JUSTICE court case information**
+- Official service: https://supremecourt.nebraska.gov/e-services/case-information-eservices
+- 2026 State Records Board schedule: https://staterecordsboard.nebraska.gov/sites/default/files/doc/NSRB%20Meeting%2001.08.2026%20Complete.pdf
+- The 2026 schedule lists a bulk subscriber tier up to 20,000 records/month for $1,000/month, an incremental Court Record Index for $1,200/month, and a nightly full-system copy for $2,000/month.
+- **Automation status: paid bulk subscription required.** Confirm current agreement, file schema, probate case-type coverage, sealed-case handling and commercial redistribution terms before enabling.
+
+### Florida
+
+**Miami-Dade Clerk Commercial Data Services**
+- Official page: https://www.miamidadeclerk.gov/clerk/commercial-data-services.page
+- Developer/API docs: https://www2.miamidadeclerk.gov/Developers/content/downloads/API-Docs-JSON.pdf
+- Developer portal: https://www2.miamidadeclerk.gov/Developers/
+- Official Records API: `GET api/OfficialRecords?parameter1={parameter1}&parameter2={parameter2}&authKey={authKey}&returnType=json`; lookup keys are CFN year + sequence, book + page, or folio.
+- Bulk-file API: `GET api/FtpApi/DownloadDirectory?folderName={folderName}&authKey={authKey}&returnType=json`.
+- API requires an approved account, authentication key, notarized AOSC-15-18 form and prepaid units. Published charges: $0.20/API unit, $110/month per bulk folder, $420/month for official-record images. Files remain available for 30 days. The Clerk's agreement assigns a maximum requests-per-minute limit to each approved account; the numeric limit is not publicly displayed.
+- **Automation status: approved commercial account required.** This is a confirmed deed/official-record reconciliation source, not a verified probate-docket discovery feed.
+
+## Important distinction: public search versus bulk acquisition
+
+A portal may let a person search an individual case while explicitly prohibiting automated collection, commercial reuse, or bulk distribution. Those are different permissions. The source registry records those differences rather than treating every public search page as an ingestion API.
+
+## Worker and schedule
+
+- `npm run seed:sources`: apply the fixed source registry migrations and report researched sources; does not search the internet.
 - `npm run ingest:initial`: initial acquisition from sources with enabled, authorized adapters.
 - `npm run sync:nationwide -- --tz=ET|CT|MT|PT|ALL`: recurring incremental acquisition from enabled fixed sources.
 - `.github/workflows/probate-source-discovery.yml`: weekly fixed-registry refresh (migration only).
 - `.github/workflows/probate-initial-ingestion.yml`: manually dispatched initial acquisition, four-hour maximum.
 - `.github/workflows/courthouse-sync.yml`: twice-daily timezone-staggered incremental acquisition.
 
+The workers use `SUPABASE_DB_URL` (or `DATABASE_URL`) from GitHub Actions secrets and write directly to Supabase Postgres. They do not call Vercel to perform ingestion and do not commit acquired records into the Git repository.
+
 ## Data model and reconciliation
 
-Raw observations retain the source ID, external record ID, original payload, payload hash, first/last-seen timestamps and current-source status. Probate cases are normalized into case events. Where records expose parcel/APN or situs address, the system cross-matches property candidates with assessor and recorder observations. A recorded transfer/deed can change property availability; a closed probate case by itself cannot. A missing record is marked non-current only after a successful complete source scan, never after a partial/failed run.
+Raw observations retain source ID, external record ID, original payload, payload hash, first/last-seen timestamps and current-source status. Probate cases are normalized into case events. Where records expose parcel/APN or situs address, the system cross-matches property candidates with assessor and recorder observations. An explicit deed/sale/transfer record can change property availability; a closed probate case by itself cannot. A missing record is marked non-current only after a successful complete source scan, never after a partial/failed run.
 
 ## Nationwide coverage status
 
