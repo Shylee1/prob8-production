@@ -1,6 +1,6 @@
 # Prob8 Master Production Roadmap
 
-> Ordered strictly from foundational build integrity, schema/database unification, zero-external-API infrastructure, source-code concealment, security, and 51-jurisdiction compliance up through dual-UI separation (User App UI vs. Standalone Affiliate Partner UI), data ingestion, Second Brain, 2027 UI/UX, Spatial AR, AI-Agent/MCP interoperability, SEO/AEO/GEO (public site only), and documentation. Execute items **1 through 12 sequentially**—each verified 100% before starting the next.
+> Ordered strictly from foundational build integrity, schema/database unification, zero-external-API infrastructure, source-code concealment, security, and 51-jurisdiction compliance up through dual-UI separation (User App UI vs. Standalone Affiliate Partner UI), data ingestion, Second Brain, 2027 UI/UX, Spatial AR, AI-Agent/MCP interoperability, SEO/AEO/GEO (public site only), and documentation. Execute the roadmap sequentially. **Status caveat:** legacy `[x]` checkboxes were carried forward from earlier work and are not proof of production deployment, end-to-end behavior, or security verification. Task 12.2 and Task 14.1 include an evidence-based reconciliation pass; do not treat an item as accepted until its tests and runtime evidence pass.
 
 ---
 
@@ -182,7 +182,53 @@
 - [x] **13.4 Live App Versioning & Active-User Update Delivery:**
   - Define canonical semantic versioning (`APP_VERSION`, `BUILD_ID`, `RELEASE_NOTES`) in `package.json` / build metadata and expose `GET /api/version` + `X-Prob8-Version` response headers on all API calls.
   - Detect version updates in real time for active signed-in Investor, Affiliate, and Admin users via Service Worker `updatefound` lifecycle + lightweight version mismatch check, displaying a clean non-disruptive **"Update Available (vX.Y.Z)"** notification banner & What's New Changelog modal with 1-click asset cache busting and state-safe reload when fixes or features deploy.
-- [x] **13.5 Zero-Env-Prompt Hardening & Silent Internal Secret Provisioning:**
+- [ ] **13.5 Zero-Env-Prompt Hardening & Silent Internal Secret Provisioning:**
   - Remove every third-party external API variable (`VITE_SUPABASE_*`, `GEMINI_API_KEY`, `PROBATE_DATA_API_*`, `SKIP_TRACE_API_*`, `LOB_API_KEY`, `RESEND_API_KEY`, `SUPPORT_FORWARD_EMAIL`) from `prob8/.env.example`, `server.ts`, `AuthGateModal.tsx`, `IntegrationsView.tsx`, and `/api/integrations/status` so users are never prompted for external keys.
   - Auto-generate and persist internal cryptographic keys (`PROB8_SESSION_SECRET`, `CRON_SECRET`, `PAYMENT_WEBHOOK_SECRET`, and VAPID P-256 keys) silently on first boot if env vars are unset so zero manual secret setup is required out of the box.
+  - *Remaining:* `server.ts` still contains optional `SKIP_TRACE_API_URL` / `SKIP_TRACE_API_KEY` vendor passthrough and `persistenceStore.ts` still reads `PROBATE_DATA_API_URL` / `PROBATE_DATA_API_KEY`. Decide whether these are removed entirely or restricted to founder-admin managed integrations; they must never appear as required end-user setup. Verify VAPID private keys remain server-only and durable across cold starts.
+
+
+
+## 14. Evidence-Based Property Data, Discover Map & Display Integrity
+- [ ] **14.1 Reconcile Legacy Completion Claims Against the Actual Repository and Deployment:**
+  - Re-audit previously checked roadmap items against current source, tests, migrations, CI runs, and a deployed preview. Change status to complete only when evidence exists; label implemented-but-unverified, partial, blocked, or absent accurately.
+  - Confirm the deployed commit/build ID matches GitHub `main`. Investigate stale UI that is absent from current source before assuming the current main branch is responsible.
+- [ ] **14.2 Probate-Only Property Classification & Sheriff-Sale/Auction Display Guard:**
+  - Confirm no legacy sheriff-sale/auction cards, badges, active-sale timers, bid controls, or fabricated auction dates remain in any production surface or stale cached bundle.
+  - Prob8's active inventory is probate-estate inventory. A sheriff sale or foreclosure event may only appear as a separate, explicitly sourced distress signal when the county's official sale source, event date/time, status, registration rules, and official participation URL are verified. Never infer an active sale or invent a close date.
+- [ ] **14.3 Production Property Corpus, Seed Purge & Provenance Enforcement:**
+  - Inventory every source of property records (database, repo seed chunks, local cache, imported feeds, demo fixtures, and external environment feeds). Identify and remove fabricated/demo records from production while preserving test fixtures in isolated test-only datasets.
+  - Require record-level provenance: originating court/assessor/recorder, official source URL or source identifier, source jurisdiction, retrieved/verified timestamps, source terms/access status, and field-level confidence where applicable.
+  - Compute nationwide, state, county, and available-to-user counts exclusively from eligible persisted records; expose record counts and distinct property counts with explicit definitions. No assumed totals or duplicate metric labels.
+- [ ] **14.4 Discover Geocoder, Map-Center & Pin-Count Regression Coverage:**
+  - Add deterministic tests for city/state, state-only, county, ZIP, coordinates, invalid and ambiguous queries. A search for Oklahoma must resolve to Oklahoma coordinates and never fall back to Boston or another default city.
+  - Keep map center synchronized with the selected geocoder result and preserve explicit user viewport changes.
+  - Separate total matching property records, pins rendered, visible pins, and visual clusters; deduplicate overlapping markers for visual cluster counts without hiding underlying records. Ensure the UI labels the chosen metric accurately and updates after viewport movement.
+- [ ] **14.5 Sheriff-Sale Data Is a Separate, Optional Verified Domain:**
+  - If sheriff-sale support is ever approved, implement county-specific official sale adapters, event-state lifecycle, time-zone aware dates, bidder registration instructions, deposit/eligibility rules, official source citations, and freshness checks. Do not treat generic county search pages or third-party aggregators as proof of an active auction.
+
+## 15. Secure Team Collaboration, Deal Invitations & Private Notes
+- [ ] **15.1 Tenant-Isolated Single-Deal Partnership Invitations:**
+  - Replace direct partner assignment with durable invitation records and explicit accept/decline/revoke/expire states. Verify the invitee is a real registered user; never return `verified: true` for a fabricated fallback identity.
+  - Enforce deal-level membership and role permissions server-side for every read/write, including pipeline, property documents, engagement records, underwriting, and notifications.
+- [ ] **15.2 Shared Ongoing Partner Portfolios with Owner/Member RBAC:**
+  - Scope portfolio queries to the authenticated owner or accepted member. Enforce ownership/membership on create, update, member management, and deal assignment; prevent a user from reading or overwriting another team's portfolios by submitting arbitrary IDs or full collection payloads.
+  - Define role permissions (owner, co-owner, capital partner, acquisitions, view-only) and auditable membership changes.
+- [ ] **15.3 Private Deal Notes & Deliberate Note Sharing:**
+  - Add durable user-authored notes attached to a pipeline deal/property. Default visibility is author-only; allow deliberate sharing to accepted deal partners or the shared portfolio with clear visibility labels.
+  - Keep system-generated court/property change history separate from private user notes. Do not copy private note text into notifications for unauthorized users.
+- [ ] **15.4 Reliable Partner Activity Notifications & Real-Time Sync:**
+  - Notify only authorized deal/portfolio members about relevant property updates, stage changes, new documents, shared notes, and partner activity. Push notifications should include a safe summary and deep link, respecting recipient preferences and visibility.
+  - Make updates durable and idempotent across browser sessions/serverless instances; test SSE, in-app notification, and Web Push delivery independently.
+- [ ] **15.5 Collaboration Regression & Authorization Tests:**
+  - Add cross-tenant tests proving unrelated users cannot enumerate portfolios, read deals, mutate membership, or receive private-note content; test invite acceptance, revocation, duplicate delivery, and simultaneous edits.
+
+## 16. Integration, Secret & Setup Clarity
+- [ ] **16.1 Remove Misleading API-Key Prompts and Clarify Internal Keys:**
+  - Users must not be asked for a skip-trace vendor key, probate-feed vendor key, or VAPID private key as required setup. Keep VAPID P-256 private material server-only, generated and persisted internally. If optional external integrations remain, expose them only as clearly optional founder-admin configuration with vendor, cost, data-sharing, and terms disclosures.
+  - Distinguish a user's own email-provider credential/OAuth consent from a Prob8 infrastructure secret. Never store raw credentials in client-readable profile data or logs.
+- [ ] **16.2 Verify All Integration Status Claims Against Real Execution:**
+  - For email, skip trace, OCR, AI/local inference, direct mail, e-sign, payments, and push notifications, show configured/connected/working states only after a real health check or successful test transaction. Clearly label queue-only, template-only, generated-PDF, and unavailable states.
+- [ ] **16.3 Secret Lifecycle & Production Environment Audit:**
+  - Verify generation, persistence, rotation, backup, access restrictions, redaction, and recovery for session, cron, payment webhook, VAPID, SMTP, and any approved vendor credentials. Fail closed when a required secret is missing; do not silently fall back to ephemeral keys for production signing.
 
