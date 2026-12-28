@@ -15,7 +15,8 @@
     "sync:courthouse": "tsx src/server/courthouseSyncCli.ts",
     "sync:android": "npx cap sync android",
     "build:android": "npm run build && npx cap sync android",
-    "test:unit": "tsx --test src/utils/*.test.ts"
+    "test:unit": "tsx --test src/utils/*.test.ts",
+    "ingest:initial": "tsx src/server/courthouseSyncCli.ts --initial --force --tz=ALL --slot=\"Initial Nationwide Acquisition\""
   },
   "dependencies": {
     "@fontsource/dm-sans": "^5.3.1",
