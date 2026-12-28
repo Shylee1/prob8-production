@@ -185,6 +185,25 @@ async function persistProbateEvent(source:any, record:any, externalId:string):Pr
       [candidateId,state,county,caseNumber,decedent,eventDate,address,apn,status,JSON.stringify({sourceId:source.id,externalId,sourceUrl,record})]);
   }
 }
+async function persistAssessorMatch(source:any, record:any, externalId:string):Promise<void>{
+  if(!['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind))) return;
+  const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
+  const county=fieldValue(record,/^(county|county_name|court_county)$/)||String(source.jurisdiction_county||'');
+  const apn=fieldValue(record,/^(apn|parcel_id|parcel_number|parcel_no|parcel)$/);
+  const address=fieldValue(record,/(situs_address|property_address|site_address|^address$)/);
+  if(!/^[A-Z]{2}$/.test(state)||(!apn&&!address)) return;
+  const eventType=fieldValue(record,/(sale|deed|transfer|recording).*(status|type)|^(status|record_type|transaction_type)$/);
+  const explicitTransfer=/sale|deed|transfer|conveyance|sold/i.test(eventType);
+  await queryPg(`UPDATE public.probate_property_candidates SET
+      assessor_source_id=$1,assessor_record_id=$2,assessor_evidence=$3::jsonb,
+      property_availability=CASE WHEN $4 THEN 'unavailable' ELSE property_availability END,
+      last_property_check_at=now()
+    WHERE state_code=$5 AND (
+      ($6<>'' AND regexp_replace(upper(COALESCE(parcel_apn,'')),'[^A-Z0-9]','','g')=regexp_replace(upper($6),'[^A-Z0-9]','','g'))
+      OR ($7<>'' AND regexp_replace(upper(COALESCE(property_address,'')),'[^A-Z0-9]','','g')=regexp_replace(upper($7),'[^A-Z0-9]','','g'))
+    ) AND ($8='' OR lower(county_name)=lower($8))`,
+    [source.id,externalId,JSON.stringify({sourceId:source.id,externalId,record}),explicitTransfer,state,apn,address,county]);
+}
 function socrataRecordId(row:any,index:number): string {
   const id = row?.id ?? row?.sid ?? row?.parcel_id ?? row?.apn ?? row?.parcel_number ?? row?.case_number;
   return id == null ? `row-${index}-${digest(row).slice(0,16)}` : String(id);
@@ -192,11 +211,13 @@ function socrataRecordId(row:any,index:number): string {
 export async function collectApprovedSocrataSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
   if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
   const src = await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!src) throw new Error('Database query did not return a result.');
   const source = src.rows[0];
   if(!source) throw new Error(`Unknown source ${sourceId}`);
   if(source.provider!=='socrata') throw new Error('This collector only accepts Socrata sources.');
   if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by its explicit open-license evidence.');
   const run = await queryPg(`INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id`,[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
   const runId=run.rows[0].id;
   let offset=0,pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
   try {
@@ -217,6 +238,7 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
           [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(row),hash,String(row.updated_at||'')]);
         if(prior.rowCount===0) inserted++; else if(prior.rows[0].payload_sha256===hash) unchanged++; else updated++;
         await persistProbateEvent(source,row,externalId);
+        await persistAssessorMatch(source,row,externalId);
       }
       if(rows.length<PAGE_SIZE) break;
       offset+=rows.length;await wait(250);
@@ -277,6 +299,7 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
             [sourceId,`${layer.id}:${externalId}`,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(payload),hash]);
           if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
           await persistProbateEvent(source,payload.attributes,`${layer.id}:${externalId}`);
+          await persistAssessorMatch(source,payload.attributes,`${layer.id}:${externalId}`);
         }
         await wait(250);
       }
