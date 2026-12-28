@@ -173,6 +173,7 @@ export async function runBrowardProbateCollector(
     throw new Error('Broward source is not marked approved_contract in the fixed source registry.');
   }
 
+  if (mode === 'incremental' && !source.last_success_at) throw new Error('Broward incremental sync requires a completed initial ingestion first.');
   const startDate = mode === 'initial'
     ? process.env.BROWARD_PROBATE_INITIAL_START_DATE?.trim()
     : source.last_success_at
