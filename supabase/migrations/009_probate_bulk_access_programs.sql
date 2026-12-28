@@ -10,11 +10,11 @@ VALUES
 ('mn-probate-bulk','court_portal','probate_docket','Minnesota Judicial Branch - Formal and Informal Probate Bulk Extract','Minnesota State Court Administrator','MN','mncourts.gov',
  'https://mncourts.gov/help-topics/court-statistics/bulk-data',NULL,'minnesota-probate-bulk-extract',
  'agreement_required','https://mncourts.gov/help-topics/court-statistics/bulk-data','SUBSCRIPTION',
- '{"extract":"Formal and Informal Probate","cadence":"weekly Monday","fields":"official extract mapping document"}'::jsonb,
+ '{"extract":"Formal and Informal Probate","cadence":"weekly Monday","format":"pipe-delimited TXT","delivery":"secure delivery method selected by SCAO, e.g. SFTP","fields":"official extract mapping document","retention_policy":"replace complete snapshot and destroy prior downloaded copy after successful installation"}'::jsonb,
  'signed_paid_data_use_agreement','Official Minnesota Judicial Branch states Probate is one of seven bulk extracts, delivered weekly Monday, only public information, under signed data use agreement. Published May 2025 fee schedule: $500 initial plus $40/month.',
  'Weekly delivery; no HTTP request quota because delivered as a bulk extract.',
  10000,1,'Minnesota statewide court probate records in the Formal and Informal Probate extract','2026-12-28',
- 'Excellent direct probate feed. Request extract mapping, signed ongoing subscriber agreement, current pricing and delivery method from State Court Administrator. Ensure sealed/restricted case changes are applied.',
+ 'Excellent direct probate feed. Request extract mapping, signed ongoing subscriber agreement, current pricing and delivery method from State Court Administrator. SCAO makes a complete file available weekly via secure delivery (e.g. SFTP); each weekly file replaces the prior complete snapshot and the subscriber must destroy the prior downloaded copy after installation. The file changes to remove cases that become non-public or are destroyed. Do not retain prior raw snapshots.',
  '{"bulk_page":"https://mncourts.gov/help-topics/court-statistics/bulk-data","fee_schedule":"https://mncourtsdocs.courts.state.mn.us/mncourtsgov/media/Research-Evaluation/Fee-Schedule.pdf","public_case_lookup":"https://publicaccess.courts.state.mn.us/CaseSearch","initial_fee_usd":500,"monthly_fee_usd":40,"cadence":"weekly Monday","collector_enabled":false}'::jsonb)
 ON CONFLICT(id) DO UPDATE SET
  title=EXCLUDED.title,search_url=EXCLUDED.search_url,query_parameters=EXCLUDED.query_parameters,
