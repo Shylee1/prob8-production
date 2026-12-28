@@ -19,7 +19,15 @@ async function withTestServer(fn: (baseUrl: string) => Promise<void>) {
 
 test('§2.1-§2.3 security headers, spoofed header rejection, auth lifecycle, RBAC & audit/telemetry', async () => {
   await withTestServer(async (baseUrl) => {
-    // 1. Unauthenticated checks + CSP headers
+    // 1. Readiness must fail closed when durable PostgreSQL is not configured.
+    const readiness = await fetch(`${baseUrl}/api/health/ready`);
+    const readinessBody = (await readiness.json()) as { ok: boolean; status: string; postgresConfigured: boolean };
+    assert.equal(readiness.status, 503);
+    assert.equal(readinessBody.ok, false);
+    assert.equal(readinessBody.status, 'degraded');
+    assert.equal(readinessBody.postgresConfigured, false);
+
+    // 2. Unauthenticated checks + CSP headers
     const statusRes = await fetch(`${baseUrl}/api/auth/status`);
     assert.equal(statusRes.status, 200);
     const csp = statusRes.headers.get('content-security-policy') || '';
