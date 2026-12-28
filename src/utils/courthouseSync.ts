@@ -28,7 +28,7 @@ export interface CourthouseSyncRunRecord {
   reenteredProbateCount: number;
   docketsRefreshed: number;
   totalNationwideActive: number;
-  sourceMode: 'live_courthouse_feed' | 'hybrid_assessor_engine';
+  sourceMode: 'live_courthouse_feed' | 'hybrid_assessor_engine' | 'no_ingestion';
 }
 
 export interface CaseDocketMilestone {
@@ -233,7 +233,7 @@ export function executeCourthouseSyncCycle(
   slotLabel: string,
   options?: {
     timezone?: 'ET' | 'CT' | 'MT' | 'PT' | 'ALL';
-    sourceMode?: 'live_courthouse_feed' | 'hybrid_assessor_engine';
+    sourceMode?: 'live_courthouse_feed' | 'hybrid_assessor_engine' | 'no_ingestion';
     liveAdded?: number;
     liveUpdated?: number;
     livePurgedCases?: string[];
@@ -246,7 +246,7 @@ export function executeCourthouseSyncCycle(
   const tzSpec = US_SYNC_TIMEZONES.find((z) => z.id === tz);
   const scannedCounties = tzSpec ? tzSpec.countyCount : TOTAL_US_COUNTIES;
 
-  const purgedCases = options?.livePurgedCases ?? [`2025-PR-${2100 + runIdx}`];
+  const purgedCases = options?.livePurgedCases ?? [];
   for (const c of purgedCases) {
     state.purgedCaseIds.add(c);
     state.reenteredCaseIds.delete(c);
@@ -258,44 +258,19 @@ export function executeCourthouseSyncCycle(
     state.reenteredCaseIds.add(r);
   }
 
-  const purgedCount = options?.livePurgedCases ? options.livePurgedCases.length : 14 + (runIdx % 9);
-  const addedCount = options?.liveAdded ?? 38 + (runIdx % 17);
-  const updatedCount = options?.liveUpdated ?? 64 + (runIdx % 23);
-  const clerkNotesAppended = 6;
-  const docketsRefreshed = 12 + (runIdx % 7);
+  const purgedCount = options?.livePurgedCases?.length ?? 0;
+  const addedCount = Math.max(0, Math.floor(options?.liveAdded ?? 0));
+  const updatedCount = Math.max(0, Math.floor(options?.liveUpdated ?? 0));
+  const clerkNotesAppended = 0;
+  const docketsRefreshed = 0;
 
   if (options?.newExtraSeeds?.length) {
     state.ingestedExtraSeeds = [...options.newExtraSeeds, ...state.ingestedExtraSeeds].slice(0, 60);
   }
 
-  const stages = [
-    'Letters Testamentary Verified by Probate Clerk',
-    'Inventory & Appraisement Schedule Logged on Docket',
-    'Creditor Notice Publication Period Verified',
-    'Personal Representative Power of Sale Recorded',
-  ];
-  const clerkMessages = [
-    'Probate Clerk: Letters Testamentary certified; personal representative authorized for real property disposition.',
-    'Court Docket: Updated estate inventory filed; mortgage payoff verified against county recorder.',
-    'Clerk Entry: Notice to creditors published in county legal journal; statutory claim window open.',
-    'Docket Update: Personal representative authority and appraisal schedule entered on probate docket.',
-  ];
+  // No docket milestones or clerk notes are fabricated by a scheduler heartbeat.
 
   const ranAt = new Date().toISOString();
-  for (let i = 0; i < 6; i++) {
-    const caseNum = `2026-PR-${String(4102 + i * 137)}`;
-    state.updatedCaseMilestones.set(caseNum, {
-      docketStage: stages[(runIdx + i) % stages.length],
-      updatedAt: ranAt,
-      clerkNote: {
-        id: `clk-${runIdx}-${i}`,
-        date: ranAt,
-        author: 'County Probate Clerk Docket',
-        note: clerkMessages[(runIdx + i) % clerkMessages.length],
-      },
-    });
-  }
-
   state.lastSyncedAt = ranAt;
   state.lastSlot = slotLabel;
   state.newFilingsIngested = addedCount;
@@ -320,7 +295,7 @@ export function executeCourthouseSyncCycle(
     reenteredProbateCount: reenteredCases.length,
     docketsRefreshed,
     totalNationwideActive: state.totalNationwideActive,
-    sourceMode: options?.sourceMode ?? 'hybrid_assessor_engine',
+    sourceMode: options?.sourceMode ?? 'no_ingestion',
   };
   state.syncHistory = [record, ...state.syncHistory].slice(0, 24);
   return record;
