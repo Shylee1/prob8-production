@@ -328,7 +328,8 @@ async function runCourthouseSyncAndPurge(
   return {
     ok: true,
     ...runRecord,
-    totalCountiesCovered: TOTAL_US_COUNTIES,
+    totalCountiesCovered: 0,
+    countiesPlanned: TOTAL_US_COUNTIES,
     timezoneSchedule: US_SYNC_TIMEZONES.map((z) => ({
       ...z,
       windows: ['11:00 AM', '4:00 PM'],
