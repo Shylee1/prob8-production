@@ -140,7 +140,7 @@ async function main() {
       tz,
       slot,
       countiesScanned: 0,
-      countiesPlanned: runRecord.countiesScanned,
+      countiesPlanned: tzSpec ? tzSpec.countyCount : TOTAL_US_COUNTIES,
       recordsAdded: runRecord.newFilingsIngested,
       recordsUpdated: runRecord.existingPropertiesUpdated,
       ingestionStatus: 'no_source_adapter_executed',
