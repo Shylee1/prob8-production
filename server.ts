@@ -563,12 +563,12 @@ export function createProb8App(): Express {
       }
     }
     const seedSummary = await ensureSeededFromRepoChunks(persistenceStore).catch(() => null);
-    if (pgConfigured && !pgReachable) {
+    if (!pgConfigured || !pgReachable) {
       res.status(503).json({
         ok: false,
         status: 'degraded',
-        postgresConfigured: true,
-        postgresReachable: false,
+        postgresConfigured: pgConfigured,
+        postgresReachable: pgConfigured ? false : null,
       });
       return;
     }
@@ -1870,7 +1870,6 @@ export function createProb8App(): Express {
       res.status(400).json({ ok: false, error: 'Unsupported subscription plan.' });
       return;
     }
-    const fulfillmentPlan = String(plan);
     if (plan === 'vip_lifetime' && !isAdmin) {
       res.status(403).json({ ok: false, error: 'VIP Lifetime is restricted to Founder Admin dashboard assignment only (no public checkout or codes).' });
       return;
@@ -1967,12 +1966,6 @@ export function createProb8App(): Express {
             cohortTag: cleanCohort,
           });
 
-    let useFreeMonth = false;
-    if (fulfillmentPlan === 'pro' && redeemFreeMonth && (transition.user.bankedFreeMonths ?? 0) >= 1 && interval === 'monthly') {
-      transition.user.bankedFreeMonths = Math.max(0, (transition.user.bankedFreeMonths ?? 1) - 1);
-      useFreeMonth = true;
-    }
-
     const updatedUser: RegisteredUserRecord = {
       ...transition.user,
       acquisitionSource: cleanSource,
@@ -1982,6 +1975,7 @@ export function createProb8App(): Express {
     await persistenceStore.upsertUser(updatedUser);
 
     const lockedRate = plan === 'vip_lifetime' ? 0 : updatedUser.lockedPlanPrice ?? getPublicPricingSnapshot(activePaidCount).proMonthlyUsd;
+    const useFreeMonth = false; // Pro checkout exits above until provider-backed checkout is implemented.
     const charge =
       plan === 'vip_lifetime'
         ? { grossUsd: 0, billingInterval: 'monthly' as const, appliedFreeMonth: false }
@@ -2045,9 +2039,6 @@ export function createProb8App(): Express {
     });
 
     if (finalGross > 0) {
-      if (fulfillmentPlan === 'pro' && targetUser.subscriptionTier === 'free') {
-        await creditReferrerPaidConversion(updatedUser, activePaidCount, req);
-      }
       const paidCount = await persistenceStore.getActivePaidSubscriberCount();
       const autoWake = evaluateDormantAutoResume(syncState, paidCount);
       if (autoWake.resumedNow) {
