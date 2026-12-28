@@ -1,9 +1,11 @@
 import 'dotenv/config';
 import { discoverNationwideSources, collectApprovedSocrataSource, collectApprovedArcgisSource } from './nationwideSourceDiscovery.ts';
 import { queryPg, isPostgresConfigured } from './postgresPool.ts';
+import { applyNationwideSourceSchema } from './applyNationwideSourceSchema.ts';
 
 async function main(){
   if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  await applyNationwideSourceSchema();
   const args=process.argv.slice(2);
   if(args.includes('--discover')){
     const result=await discoverNationwideSources();
@@ -12,11 +14,13 @@ async function main(){
   }
   const mode=args.includes('--initial')?'initial':'incremental';
   const max=Math.max(1,Math.min(1000,Number(args.find(a=>a.startsWith('--max='))?.split('=')[1]||100)));
+  const tz=(args.find(a=>a.startsWith('--tz='))?.split('=')[1]||'ALL').toUpperCase();
   const sources=await queryPg(`SELECT id,provider FROM public.data_sources
     WHERE provider IN ('socrata','arcgis_hub')
       AND authorization_status='approved_open_license'
       AND source_kind<>'unknown'
-    ORDER BY last_success_at NULLS FIRST, discovered_at ASC LIMIT $1`,[max]);
+      AND ($2='ALL' OR jurisdiction_timezone=$2)
+    ORDER BY last_success_at NULLS FIRST, discovered_at ASC LIMIT $1`,[max,tz]);
   const results=[];
   for(const row of sources.rows){
     try{
