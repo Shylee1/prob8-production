@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { discoverNationwideSources, collectApprovedSocrataSource, collectApprovedArcgisSource } from './nationwideSourceDiscovery.ts';
+import { collectApprovedSocrataSource, collectApprovedArcgisSource } from './nationwideSourceDiscovery.ts';
 import { queryPg, isPostgresConfigured } from './postgresPool.ts';
 import { applyNationwideSourceSchema } from './applyNationwideSourceSchema.ts';
 
@@ -7,16 +7,19 @@ async function main(){
   if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
   await applyNationwideSourceSchema();
   const args=process.argv.slice(2);
-  if(args.includes('--discover')){
-    const result=await discoverNationwideSources();
-    console.log(JSON.stringify({event:'nationwide_source_discovery_complete',...result}));
+  if(args.includes('--seed-sources')){
+    const registry=await queryPg(`SELECT id,jurisdiction_state,jurisdiction_county,source_kind,authorization_status,access_terms_status,adapter_key FROM public.data_sources WHERE id LIKE 'ok-%' ORDER BY id`);
+    if(!registry) throw new Error('Could not read the fixed source registry.');
+    console.log(JSON.stringify({event:'fixed_source_registry_ready',sources:registry.rows.length,registry:registry.rows}));
     return;
   }
+  if(args.includes('--discover')) throw new Error('Runtime internet-wide catalog discovery is disabled. Add researched official endpoints to the fixed source registry instead.');
   const mode=args.includes('--initial')?'initial':'incremental';
   const max=Math.max(1,Math.min(1000,Number(args.find(a=>a.startsWith('--max='))?.split('=')[1]||100)));
   const tz=(args.find(a=>a.startsWith('--tz='))?.split('=')[1]||'ALL').toUpperCase();
   const sources=await queryPg(`SELECT id,provider FROM public.data_sources
     WHERE provider IN ('socrata','arcgis_hub')
+      AND adapter_key IN ('socrata_soda','arcgis_feature_service')
       AND authorization_status='approved_open_license'
       AND source_kind<>'unknown'
       AND ($2='ALL' OR jurisdiction_timezone=$2 OR ($2='ET' AND jurisdiction_timezone IS NULL))
@@ -25,7 +28,7 @@ async function main(){
   const results=[];
   for(const row of sources.rows){
     try{
-      const collect=row.provider==='arcgis_hub'?collectApprovedArcgisSource:collectApprovedSocrataSource;
+      const collect=row.adapter_key==='arcgis_feature_service'?collectApprovedArcgisSource:collectApprovedSocrataSource;
       results.push({sourceId:row.id,provider:row.provider,...await collect(row.id,mode)});
     }catch(error){
       results.push({sourceId:row.id,provider:row.provider,error:error instanceof Error?error.message:String(error)});
