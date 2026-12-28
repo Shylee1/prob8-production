@@ -223,7 +223,7 @@ export const COMPETITOR_GAP_MATRIX: CompetitorGapRow[] = [
   {
     capability: 'Multi-strategy underwriting (Flip, BRRRR, Wholesale, Hold, MHP)',
     category: 'Core Coverage',
-    prob8: 'Server-verified authenticated underwriting service',
+    prob8: 'Server-verified server-side underwriting engine',
     legacyTop10: 'Basic ARV only or separate spreadsheet tools',
     whyItMatters: 'Compare MAO 70% rule, net spread, DSCR, cap rate, and rehab buckets on one screen.',
   },
@@ -354,7 +354,7 @@ export const PUBLIC_DOCS_ARTICLES: PublicDocArticle[] = [
     title: 'Multi-Strategy Underwriting Formulas (BFF Engine)',
     shortTitle: 'Underwriting Math',
     summary:
-      'Exact server-side formulas powering Prob8’s Fix & Flip, Wholesale, BRRRR, Rental Hold, and Mobile Home Park analyzer in Prob8’s authenticated underwriting service.',
+      'Exact server-side formulas powering Prob8’s Fix & Flip, Wholesale, BRRRR, Rental Hold, and Mobile Home Park analyzer using Prob8’s authenticated server-side underwriting engine.',
     readMinutes: 6,
     updatedDate: PUBLIC_LAST_UPDATED,
     relatedSlugs: ['security-architecture', 'courthouse-sync', 'spatial-ar-guide'],
@@ -362,7 +362,7 @@ export const PUBLIC_DOCS_ARTICLES: PublicDocArticle[] = [
       {
         id: 'mao-formulas',
         heading: 'Fix & Flip and Wholesale MAO rules',
-        body: 'All underwriting math executes strictly inside the authenticated backend route (authenticated backend service). Rehab costs sum six itemized buckets: roof and exterior, kitchen and baths, flooring and paint, HVAC/plumbing/electrical, foundation and permits, and contingency.',
+        body: 'All underwriting math executes strictly inside the authenticated backend service. Rehab costs sum six itemized buckets: roof and exterior, kitchen and baths, flooring and paint, HVAC/plumbing/electrical, foundation and permits, and contingency.',
         codeExample:
           'mao70Rule    = max(0, round(arv * 0.70 - totalRehab - wholesaleOrClosingBuffer))\nwholesaleMao = max(0, round(arv * 0.70 - totalRehab - assignmentFeeTarget))\nspreadToArv  = max(0, round(arv - effectivePurchasePrice - totalRehab))',
       },
