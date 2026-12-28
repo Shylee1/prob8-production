@@ -245,6 +245,16 @@ export function executeCourthouseSyncCycle(
   const plannedCounties = tzSpec ? tzSpec.countyCount : TOTAL_US_COUNTIES;
   const scannedCounties = options?.sourceMode && options.sourceMode !== 'no_ingestion' ? plannedCounties : 0;
 
+  if (!options?.sourceMode || options.sourceMode === 'no_ingestion') {
+    // Retire legacy synthetic state rather than carrying false coverage into the new status.
+    state.statesCovered = 0;
+    state.countiesScanned = 0;
+    state.updatedCaseMilestones.clear();
+    state.purgedCaseIds.clear();
+    state.reenteredCaseIds.clear();
+    state.syncHistory = [];
+  }
+
   const purgedCases = options?.livePurgedCases ?? [];
   for (const c of purgedCases) {
     state.purgedCaseIds.add(c);
@@ -285,7 +295,7 @@ export function executeCourthouseSyncCycle(
     slot: slotLabel,
     timezone: tz,
     ranAt,
-    statesCovered: state.statesCovered,
+    statesCovered: options?.sourceMode && options.sourceMode !== 'no_ingestion' ? state.statesCovered : 0,
     countiesScanned: scannedCounties,
     newFilingsIngested: addedCount,
     existingPropertiesUpdated: updatedCount,
