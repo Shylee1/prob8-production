@@ -1,5 +1,5 @@
 import type { PropertyRecord, PropertyStatus, PropertyType } from '../types';
-import { matchMarketAnchor } from './geoLookup';
+import { matchMarketAnchor } from './geoLookup.js';
 
 function splitCsvLine(line: string): string[] {
   const out: string[] = [];
