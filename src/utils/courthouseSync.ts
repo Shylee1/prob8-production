@@ -177,7 +177,7 @@ export function createInitialCourthouseState(baseNationwideActive = 153): Courth
     reenteredProbateCount: 3,
     docketsRefreshed: 18,
     totalNationwideActive: baseNationwideActive,
-    sourceMode: 'hybrid_assessor_engine',
+    sourceMode: 'no_ingestion',
   };
   return {
     initialHydratedAt: nowIso,
@@ -241,7 +241,6 @@ export function executeCourthouseSyncCycle(
     newExtraSeeds?: CourthouseRegistryState['ingestedExtraSeeds'];
   }
 ): CourthouseSyncRunRecord {
-  const runIdx = state.autoRunsCompleted;
   const tz = options?.timezone || 'ALL';
   const tzSpec = US_SYNC_TIMEZONES.find((z) => z.id === tz);
   const scannedCounties = tzSpec ? tzSpec.countyCount : TOTAL_US_COUNTIES;
