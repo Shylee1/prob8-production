@@ -40,6 +40,12 @@ async function main(){
       results.push({sourceId:row.id,provider:row.provider,error:error instanceof Error?error.message:String(error)});
     }
   }
-  console.log(JSON.stringify({event:'nationwide_public_data_collection_complete',mode,sourcesAttempted:sources.rows.length,results}));
+  const failures=results.filter((result:any)=>Boolean(result.error));
+  console.log(JSON.stringify({
+    event:failures.length?'nationwide_public_data_collection_partial':'nationwide_public_data_collection_complete',
+    mode,sourcesAttempted:sources.rows.length,sourcesSucceeded:results.length-failures.length,
+    sourcesFailed:failures.length,results
+  }));
+  if(failures.length) process.exitCode=1;
 }
 main().catch(error=>{console.error('[nationwide-source-worker]',error instanceof Error?error.message:String(error));process.exit(1);});
