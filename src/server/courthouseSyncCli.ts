@@ -126,7 +126,7 @@ async function main() {
 
   const runRecord = executeCourthouseSyncCycle(store.syncStateInstance, slot, {
     timezone: tz,
-    sourceMode: isPostgresConfigured() ? 'live_courthouse_feed' : 'hybrid_assessor_engine',
+    sourceMode: 'no_ingestion',
     liveAdded: 0,
     liveUpdated: 0,
     livePurgedCases: [],
@@ -135,11 +135,15 @@ async function main() {
 
   console.log(
     JSON.stringify({
-      event: 'courthouse_sync_complete',
+      event: 'courthouse_sync_no_ingestion',
       runId: runRecord.runId,
       tz,
       slot,
-      countiesScanned: runRecord.countiesScanned,
+      countiesScanned: 0,
+      countiesPlanned: runRecord.countiesScanned,
+      recordsAdded: runRecord.newFilingsIngested,
+      recordsUpdated: runRecord.existingPropertiesUpdated,
+      ingestionStatus: 'no_source_adapter_executed',
       portalsTargeted: targetPortals.length,
       courthouseSyncPaused: store.syncStateInstance.courthouseSyncPaused,
       activePaidCount,
