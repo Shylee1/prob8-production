@@ -186,7 +186,7 @@ export async function runBrowardProbateCollector(
   );
   if (!run) throw new Error('Could not create Broward source ingestion run.');
   const runId = run.rows[0].id;
-  let pages = 0, records = 0, inserted = 0;
+  let pages = 0, records = 0, inserted = 0, requestCount = 0;
   let resume = { windowIndex: 0, methodIndex: 0, page: 1 };
   if (mode === 'initial' && source.last_cursor) {
     try {
@@ -208,6 +208,9 @@ export async function runBrowardProbateCollector(
         const method = methods[methodIndex];
         const firstPage = windowIndex === resume.windowIndex && methodIndex === resume.methodIndex ? resume.page : 1;
         for (let page = firstPage; page <= MAX_PAGES_PER_QUERY; page++) {
+          // Keep a single low-rate request stream across every page and date window.
+          if (requestCount > 0) await sleep(REQUEST_DELAY_MS);
+          requestCount += 1;
           // Persist before each request. A crash repeats at most one idempotent page.
           if (mode === 'initial') {
             await queryPg('UPDATE public.data_sources SET last_cursor=$2 WHERE id=$1', [
@@ -223,7 +226,6 @@ export async function runBrowardProbateCollector(
           if (page === MAX_PAGES_PER_QUERY) {
             throw new Error('Broward API query reached the 1,000-page safety ceiling; this run is incomplete.');
           }
-          await sleep(REQUEST_DELAY_MS);
         }
       }
     }
