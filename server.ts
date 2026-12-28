@@ -1857,7 +1857,6 @@ export function createProb8App(): Express {
       cohortTag?: string;
       redeemFreeMonth?: boolean;
     };
-    const requestedPlan: string = plan;
     const requestedEmail = sanitizeEmail(userEmail || session.email);
     if (!requestedEmail || !requestedEmail.includes('@')) {
       res.status(400).json({ ok: false, error: 'A valid user email is required for checkout.' });
@@ -1987,6 +1986,7 @@ export function createProb8App(): Express {
           });
 
     const finalGross = charge.grossUsd;
+    const useFreeMonth = false; // Pro checkout exits above until provider-backed checkout is implemented.
     const feePct = safeProcessor === 'paypal' || safeProcessor === 'paypal_legacy' ? 0.0349 : 0.0289;
     const feeFixed = safeProcessor === 'paypal' || safeProcessor === 'paypal_legacy' ? 0.49 : 0.29;
     const feeUsd = Number((finalGross > 0 ? finalGross * feePct + feeFixed : 0).toFixed(2));
