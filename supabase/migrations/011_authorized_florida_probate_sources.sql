@@ -22,7 +22,7 @@ VALUES
  'API technical documentation dated May 14, 2021 specifies court_type_code=PR, case_type_code=All, date ranges up to 31 days, page_number, and search_disposition. Incremental worker uses created-date searches plus disposition-date refresh. Purchase API units and confirm current limits/redistribution rights before use.',
  '{"api_overview":"https://www.browardclerk.org/Web2/Services/AboutAPI","api_technical_documentation":"https://www.browardclerk.org/Web2/Broward%20Clerk%20Web%20API%20Service%20Technical%20Documentation.pdf","request_parameters":"https://www.browardclerk.org/Web2/Broward%20Clerk%20Web%20API%20Service%20Technical%20Documentation%20-%20Request%20Parameters.pdf","case_type_code":"PR","api_unit_purchase_required":true,"max_results_per_page":200,"max_date_range_days":31,"collector_enabled":false}'::jsonb)
 ON CONFLICT(id) DO UPDATE SET
- title=EXCLUDED.title,adapter_key=EXCLUDED.adapter_key,api_url=EXCLUDED.api_url,
+ title=EXCLUDED.title,adapter_key=EXCLUDED.adapter_key,api_url=EXCLUDED.api_url,jurisdiction_timezone=EXCLUDED.jurisdiction_timezone,
  search_url=EXCLUDED.search_url,query_parameters=EXCLUDED.query_parameters,
  access_terms_status=EXCLUDED.access_terms_status,permission_basis=EXCLUDED.permission_basis,
  published_rate_limit=EXCLUDED.published_rate_limit,source_coverage=EXCLUDED.source_coverage,
@@ -34,7 +34,7 @@ ON CONFLICT(id) DO UPDATE SET
 -- Miami-Dade has a separately documented monthly probate extract; this is a paid
 -- commercial file product, not the Official Records/deed API.
 INSERT INTO public.data_sources
-(id,provider,source_kind,title,publisher,jurisdiction_state,jurisdiction_county,domain,dataset_url,api_url,external_id,
+(id,provider,source_kind,title,publisher,jurisdiction_state,jurisdiction_county,jurisdiction_timezone,domain,dataset_url,api_url,external_id,
  authorization_status,adapter_key,search_url,request_method,query_parameters,access_terms_status,permission_basis,
  published_rate_limit,internal_min_interval_ms,max_requests_per_run,source_coverage,research_checked_at,research_notes,source_metadata)
 VALUES
@@ -49,7 +49,7 @@ VALUES
  'Strong source-specific probate dataset. The file contains party mailing addresses and date of death; these are not necessarily situs/property addresses. Preserve field provenance and match to parcels using assessor/recorder data. Confirm current subscription, retention/deletion rules, file transfer protocol, and whether historic files are available.',
  '{"official_file_layout":"https://www.miami-dadeclerk.com/library/FTP_File_Layouts/FTP_Layout_Family.pdf","revised":"2026-03-17","file_name_pattern":"PRMOESTCCYYMM.txt","cadence":"monthly","delimiter":"^","collector_enabled":false}'::jsonb)
 ON CONFLICT(id) DO UPDATE SET
- title=EXCLUDED.title,adapter_key=EXCLUDED.adapter_key,search_url=EXCLUDED.search_url,
+ title=EXCLUDED.title,adapter_key=EXCLUDED.adapter_key,search_url=EXCLUDED.search_url,jurisdiction_timezone=EXCLUDED.jurisdiction_timezone,
  query_parameters=EXCLUDED.query_parameters,access_terms_status=EXCLUDED.access_terms_status,
  permission_basis=EXCLUDED.permission_basis,published_rate_limit=EXCLUDED.published_rate_limit,
  source_coverage=EXCLUDED.source_coverage,research_checked_at=EXCLUDED.research_checked_at,
