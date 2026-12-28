@@ -485,7 +485,7 @@ export function renderPublicSitePage(route: PublicPageRoute, options?: PublicRen
                 Test the exact server-side MAO formula before buying a parcel.
               </h2>
               <p class="muted" style="font-size:15.5px;max-width:54ch;line-height:1.65;margin-bottom:24px;">
-                Adjust ARV, itemized rehab total, and closing/assignment buffer below. Prob8 computes the exact 70% rule ceiling (<span class="mono">arv &times; 0.70 - rehab - buffer</span>) executed by <span class="mono">/api/engine/underwriting</span>.
+                Adjust ARV, itemized rehab total, and closing/assignment buffer below. Prob8 computes the exact 70% rule ceiling (<span class="mono">arv &times; 0.70 - rehab - buffer</span>) computed by Prob8's authenticated underwriting service.
               </p>
               <div class="sheet">
                 <div class="form-field">
