@@ -37,8 +37,8 @@ function openLicense(name: string, url: string): boolean {
   return !restricted && /creative commons.*attribution|\bcc0\b|\bcc by(?:-sa)?\b|creativecommons.org\/licenses\/(by|by-sa|zero)|public domain|open government licence|opendatacommons.org\/licenses\/(odbl|pddl)/.test(value);
 }
 function safeHttpUrl(value: unknown): string {
-  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return '';
-  try { const u = new URL(value); return ['http:', 'https:'].includes(u.protocol) ? u.toString() : ''; } catch { return ''; }
+  if (typeof value !== 'string' || !/^https:\/\//i.test(value)) return '';
+  try { const u = new URL(value); return u.protocol === 'https:' && isSafeExternalWebhookUrl(u.toString()).safe ? u.toString() : ''; } catch { return ''; }
 }
 function arcgisCandidate(item: any, query: string): Candidate | null {
   if (item.access !== 'public' || !/Feature Service/i.test(String(item.type || ''))) return null;
