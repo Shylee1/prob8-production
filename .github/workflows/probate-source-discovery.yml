@@ -1,4 +1,4 @@
-name: Prob8 Nationwide Source Discovery
+name: Prob8 Fixed Court Source Registry Refresh
 
 on:
   schedule:
@@ -28,5 +28,5 @@ jobs:
       - run: npm install --no-audit --no-fund
       - name: Validate production database
         run: test -n "$DATABASE_URL" || { echo "DATABASE_URL secret is missing"; exit 1; }
-      - name: Discover newly published public datasets across all jurisdictions
-        run: npm run discover:nationwide
+      - name: Apply the researched fixed source registry
+        run: npm run seed:sources
