@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_public_source_collection:
-        description: "Confirm initial discovery and ingestion of publicly available datasets with explicit open-license evidence"
+        description: "Confirm initial ingestion only from researched sources with documented permission and enabled adapters"
         required: true
         type: boolean
         default: false
