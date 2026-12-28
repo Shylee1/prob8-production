@@ -139,6 +139,7 @@ A portal may let a person search an individual case while explicitly prohibiting
 ## Worker and schedule
 
 - `npm run seed:sources`: apply the fixed source registry migrations and report researched sources; does not search the internet.
+- Broward paid API activation requires source row `authorization_status='approved_contract'`, GitHub Actions secrets `BROWARD_PROBATE_API_KEY` and `BROWARD_PROBATE_API_AUTHORIZED=true`, plus repository variable `BROWARD_PROBATE_INITIAL_START_DATE` for the first historical load. The initial worker checkpoints each 31-day window/page and resumes after interruption.
 - `npm run ingest:initial`: initial acquisition from sources with enabled, authorized adapters.
 - `npm run sync:nationwide -- --tz=ET|CT|MT|PT|ALL`: recurring incremental acquisition from enabled fixed sources.
 - `.github/workflows/probate-source-discovery.yml`: weekly fixed-registry refresh (migration only).
