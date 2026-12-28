@@ -7,6 +7,7 @@ import {
 } from '../utils/courthouseSync.ts';
 import { Prob8PersistenceStore } from './persistenceStore.ts';
 import { isPostgresConfigured } from './postgresPool.ts';
+import { canAutomateSource, type CourtSourceId } from './sourceAccessPolicy.ts';
 import {
   AUTO_SKIP_TRACE_ON_INGESTION,
   buildBaselineCountyPortalRegistry,
@@ -88,7 +89,15 @@ async function main() {
   const tzSpec = US_SYNC_TIMEZONES.find((z) => z.id === tz);
   const existingPortals = await store.getCountyPortals();
   const baselinePortals = existingPortals.length > 0 ? existingPortals : buildBaselineCountyPortalRegistry();
-  const targetPortals = tz === 'ALL' ? baselinePortals : baselinePortals.filter((p) => p.timezone === tz);
+  const zonePortals = tz === 'ALL' ? baselinePortals : baselinePortals.filter((p) => p.timezone === tz);
+  // Re-evaluate policy at execution time; persisted crawlEnabled flags cannot override it.
+  const targetPortals = zonePortals.filter((portal) =>
+    portal.crawlEnabled && canAutomateSource(portal.adapterType as CourtSourceId, {
+      approved: false,
+      robotsAllowed: false,
+    }).allowed
+  );
+  const authorizationBlockedPortals = zonePortals.length - targetPortals.length;
 
   // Compute human-jittered per-domain pacing plan for this timezone batch
   const pacingSamples = targetPortals.slice(0, 5).map((portal) => ({
@@ -104,7 +113,9 @@ async function main() {
         tz,
         slot,
         countiesPlanned: tzSpec ? tzSpec.countyCount : TOTAL_US_COUNTIES,
-        portalsInZone: targetPortals.length,
+        portalsInZone: zonePortals.length,
+        portalsAuthorized: targetPortals.length,
+        portalsBlockedAuthorization: authorizationBlockedPortals,
         jitterWindowMinutes: jitterMinutes,
         courthouseSyncPaused: dormancy.paused,
         activePaidCount,
@@ -145,6 +156,7 @@ async function main() {
       recordsUpdated: runRecord.existingPropertiesUpdated,
       ingestionStatus: 'no_source_adapter_executed',
       portalsTargeted: targetPortals.length,
+      portalsBlockedAuthorization: authorizationBlockedPortals,
       courthouseSyncPaused: store.syncStateInstance.courthouseSyncPaused,
       activePaidCount,
       autoSkipTraceOnIngestion: AUTO_SKIP_TRACE_ON_INGESTION,
