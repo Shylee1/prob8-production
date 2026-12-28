@@ -76,6 +76,18 @@ A source is not automatically collected just because it is publicly viewable. It
 
 ### Florida
 
+**Broward County Clerk Commercial Data Access API**
+- API overview: https://www.browardclerk.org/Web2/Services/AboutAPI
+- Technical documentation: https://www.browardclerk.org/Web2/Broward%20Clerk%20Web%20API%20Service%20Technical%20Documentation.pdf
+- Request parameters: https://www.browardclerk.org/Web2/Broward%20Clerk%20Web%20API%20Service%20Technical%20Documentation%20-%20Request%20Parameters.pdf
+- The commercial API explicitly supports Probate (court_type_code=PR), JSON search by filed/created date and disposition date, 200 results per page, and date ranges up to 31 days. Subscription requires accepting terms, a notarized registration form and purchased API units.
+- **Automation status: paid API agreement and purchased units required.** A source-specific worker is implemented but remains disabled until the agreement is approved, BROWARD_PROBATE_API_AUTHORIZED=true, and the API key is supplied. It searches created cases plus dispositions for recurring status updates.
+
+**Miami-Dade Clerk Monthly Probate Extract**
+- Official file layout: https://www.miami-dadeclerk.com/library/FTP_File_Layouts/FTP_Layout_Family.pdf
+- The Clerk's March 17, 2026 Family Public Access Folder Description documents PRMOESTCCYYMM.txt, a monthly extract of all parties for probate cases filed the previous month. It is caret-delimited text and includes case number, filing date, case type, party type/name, date of death, and party mailing address.
+- **Automation status: commercial account/subscription required.** Party addresses are not necessarily property situs addresses; parcel matching requires assessor/recorder evidence.
+
 **Miami-Dade Clerk Commercial Data Services**
 - Official page: https://www.miamidadeclerk.gov/clerk/commercial-data-services.page
 - Developer/API docs: https://www2.miamidadeclerk.gov/Developers/content/downloads/API-Docs-JSON.pdf
