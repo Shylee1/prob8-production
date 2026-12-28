@@ -298,7 +298,8 @@ async function runCourthouseSyncAndPurge(
       courthouseSyncPaused: true,
       activePaidCount,
       autoSkipTraceOnIngestion: AUTO_SKIP_TRACE_ON_INGESTION,
-      totalCountiesCovered: TOTAL_US_COUNTIES,
+      totalCountiesCovered: 0,
+      countiesPlanned: TOTAL_US_COUNTIES,
     };
   }
 
