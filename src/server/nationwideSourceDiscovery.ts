@@ -126,7 +126,7 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
   for (const item of found.values()) {
     const j = jurisdiction(item.title,item.publisher);
     const stateMeta = US_STATES.find(st => st.code === j.state);
-    const countyMatch = \`${item.title} ${item.publisher}\`.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+County\b/i);
+    const countyMatch = (String(item.title) + ' ' + String(item.publisher)).match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+County\b/i);
 
     const county = countyMatch?.[1] || null;
     const authorization: Authorization = openLicense(item.licenseName,item.licenseUrl) ? 'approved_open_license' : 'pending_review';
