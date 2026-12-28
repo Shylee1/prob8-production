@@ -312,7 +312,7 @@ async function runCourthouseSyncAndPurge(
     livePurgedCases: [],
     reenteredCases: options?.reenteredCases,
   });
-  syncState.totalNationwideActive = Math.max(syncState.totalNationwideActive, storedProperties.length);
+  syncState.totalNationwideActive = storedProperties.length;
   persistenceStore.persistSyncState(runRecord);
 
   // Invalidate cached search payloads so Discover immediately reflects database & imported updates
