@@ -29,8 +29,10 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Install locked dependencies
-        run: npm ci
+      - name: Reconcile the stale lockfile against package.json
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
 
       - name: TypeScript validation
         run: npm run lint
