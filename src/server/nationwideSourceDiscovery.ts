@@ -243,10 +243,11 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
         const row=rows[i];if(!row||typeof row!=='object'){rejected++;continue;}
         const externalId=socrataRecordId(row,offset+i);const hash=digest(row);
         const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+        if(!prior) throw new Error('Database query did not return observation state.');
         await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256,source_record_updated_at)
-          VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,NULLIF($8,'')::timestamptz)
-          ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true,source_record_updated_at=EXCLUDED.source_record_updated_at`,
-          [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(row),hash,String(row.updated_at||'')]);
+          VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+          ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+          [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(row),hash]);
         if(prior.rowCount===0) inserted++; else if(prior.rows[0].payload_sha256===hash) unchanged++; else updated++;
         await persistProbateEvent(source,row,externalId);
         await persistAssessorMatch(source,row,externalId);
@@ -285,7 +286,7 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
   let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
   try{
     for(const layer of layers){
-      const layerBase=`${String(source.api_url).replace(/\\/$/,'')}/${Number(layer.id)}`;
+      const layerBase=String(source.api_url).replace(/\/$/,'')+'/'+Number(layer.id);
       const idsUrl=new URL(`${layerBase}/query`);
       idsUrl.searchParams.set('where','1=1');idsUrl.searchParams.set('returnIdsOnly','true');idsUrl.searchParams.set('f','json');
       const idResult=await getJson(idsUrl.toString());
@@ -306,6 +307,7 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
           const payload={attributes:attrs,geometry:feature.geometry??null,layerId:layer.id,layerName:layer.name??''};
           const hash=digest(payload);
           const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,`${layer.id}:${externalId}`]);
+        if(!prior) throw new Error('Database query did not return observation state.');
           await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
             VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
             ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
