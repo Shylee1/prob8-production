@@ -244,7 +244,7 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
         const externalId=socrataRecordId(row,offset+i);const hash=digest(row);
         const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
         if(!prior) throw new Error('Database query did not return observation state.');
-        await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256,source_record_updated_at)
+        await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
           VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
           ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
           [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(row),hash]);
@@ -307,7 +307,7 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
           const payload={attributes:attrs,geometry:feature.geometry??null,layerId:layer.id,layerName:layer.name??''};
           const hash=digest(payload);
           const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,`${layer.id}:${externalId}`]);
-        if(!prior) throw new Error('Database query did not return observation state.');
+          if(!prior) throw new Error('Database query did not return observation state.');
           await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
             VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
             ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
