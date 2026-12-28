@@ -1967,12 +1967,6 @@ export function createProb8App(): Express {
             cohortTag: cleanCohort,
           });
 
-    let useFreeMonth = false;
-    if (requestedPlan === 'pro' && redeemFreeMonth && (transition.user.bankedFreeMonths ?? 0) >= 1 && interval === 'monthly') {
-      transition.user.bankedFreeMonths = Math.max(0, (transition.user.bankedFreeMonths ?? 1) - 1);
-      useFreeMonth = true;
-    }
-
     const updatedUser: RegisteredUserRecord = {
       ...transition.user,
       acquisitionSource: cleanSource,
@@ -2045,9 +2039,6 @@ export function createProb8App(): Express {
     });
 
     if (finalGross > 0) {
-      if (requestedPlan === 'pro' && targetUser.subscriptionTier === 'free') {
-        await creditReferrerPaidConversion(updatedUser, activePaidCount, req);
-      }
       const paidCount = await persistenceStore.getActivePaidSubscriberCount();
       const autoWake = evaluateDormantAutoResume(syncState, paidCount);
       if (autoWake.resumedNow) {
