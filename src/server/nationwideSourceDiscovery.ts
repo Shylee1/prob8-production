@@ -268,6 +268,7 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
   const service=await getJson(serviceUrl.toString());
   if(!Array.isArray(service.layers)) throw new Error('ArcGIS item is not a queryable Feature Service.');
   const run=await queryPg('INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id',[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
   const runId=run.rows[0].id;
   let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
   try{
