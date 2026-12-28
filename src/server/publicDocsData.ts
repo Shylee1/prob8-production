@@ -354,7 +354,7 @@ export const PUBLIC_DOCS_ARTICLES: PublicDocArticle[] = [
     title: 'Multi-Strategy Underwriting Formulas (BFF Engine)',
     shortTitle: 'Underwriting Math',
     summary:
-      'Exact server-side formulas powering Prob8’s Fix & Flip, Wholesale, BRRRR, Rental Hold, and Mobile Home Park analyzer in Prob8's authenticated underwriting service.',
+      'Exact server-side formulas powering Prob8’s Fix & Flip, Wholesale, BRRRR, Rental Hold, and Mobile Home Park analyzer in Prob8’s authenticated underwriting service.',
     readMinutes: 6,
     updatedDate: PUBLIC_LAST_UPDATED,
     relatedSlugs: ['security-architecture', 'courthouse-sync', 'spatial-ar-guide'],
