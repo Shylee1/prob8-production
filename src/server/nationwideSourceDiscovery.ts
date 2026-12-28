@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { queryPg, isPostgresConfigured } from './postgresPool.ts';
+import { US_STATES } from '../utils/usStates.ts';
 
 type Provider = 'arcgis_hub' | 'socrata';
 type SourceKind = 'probate_docket' | 'estate_notice' | 'assessor_parcel' | 'recorder_deed' | 'tax_roll' | 'gis' | 'unknown';
@@ -37,6 +38,7 @@ function safeHttpUrl(value: unknown): string {
   try { const u = new URL(value); return ['http:', 'https:'].includes(u.protocol) ? u.toString() : ''; } catch { return ''; }
 }
 function arcgisCandidate(item: any, query: string): Candidate | null {
+  if (item.access !== 'public' || !/Feature Service|Feature Layer/i.test(String(item.type || ''))) return null;
   const datasetUrl = safeHttpUrl(item.url);
   if (!datasetUrl) return null;
   const text = [item.title, item.description, item.tags?.join(' '), item.type].filter(Boolean).join(' ');
@@ -75,13 +77,13 @@ async function getJson(url: string): Promise<any> {
 }
 async function discoverArcgis(query: string): Promise<Candidate[]> {
   const url = new URL('https://www.arcgis.com/sharing/rest/search');
-  url.searchParams.set('q', query); url.searchParams.set('f','json'); url.searchParams.set('num','100');
+  url.searchParams.set('q', `(${query}) AND (type:"Feature Service" OR type:"Feature Layer")`); url.searchParams.set('f','json'); url.searchParams.set('num','100');
   const json = await getJson(url.toString());
   return (json.results || []).map((x:any)=>arcgisCandidate(x,query)).filter(Boolean) as Candidate[];
 }
 async function discoverSocrata(query: string): Promise<Candidate[]> {
   const url = new URL('https://api.us.socrata.com/api/catalog/v1');
-  url.searchParams.set('q',query); url.searchParams.set('limit','100'); url.searchParams.set('only','datasets');
+  url.searchParams.set('q',query); url.searchParams.set('limit','100'); url.searchParams.set('only','dataset');
   const json = await getJson(url.toString());
   return (json.results || []).map((x:any)=>socrataCandidate(x,query)).filter(Boolean) as Candidate[];
 }
@@ -93,13 +95,28 @@ function jurisdiction(title: string, publisher: string): {state:string|null; cou
 }
 export async function discoverNationwideSources(): Promise<DiscoveryResult> {
   if (!isPostgresConfigured()) throw new Error('DATABASE_URL is required for durable nationwide source discovery.');
-  const queries = ['probate court estate docket','notice to creditors estate probate','county assessor parcel property tax','county recorder deeds land records','property parcel GIS tax roll'];
+  const queryGroups = [
+    'probate court estate docket',
+    'notice to creditors estate probate',
+    'county assessor parcel property tax',
+    'county recorder deeds land records',
+    'property parcel GIS tax roll',
+  ];
   const found = new Map<string,Candidate>();
-  for (const q of queries) {
-    for (const provider of ['arcgis_hub','socrata'] as const) {
-      const items = provider === 'arcgis_hub' ? await discoverArcgis(q) : await discoverSocrata(q);
-      for (const item of items) found.set(`${item.provider}:${item.domain}:${item.externalId}`,item);
-      await wait(1200);
+  let queryCount = 0;
+  for (const state of US_STATES) {
+    for (const group of queryGroups) {
+      const q = `${group} ${state.name}`;
+      for (const provider of ['arcgis_hub','socrata'] as const) {
+        const items = provider === 'arcgis_hub' ? await discoverArcgis(q) : await discoverSocrata(q);
+        for (const item of items) {
+          const j = jurisdiction(item.title,item.publisher);
+          if (j.state && j.state !== state.code) continue;
+          found.set(`${item.provider}:${item.domain}:${item.externalId}`,item);
+        }
+        queryCount++;
+        await wait(1200);
+      }
     }
   }
   const byKind: Record<string,number> = {};
@@ -117,8 +134,9 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
       [id,item.provider,item.sourceKind,item.title,item.publisher,j.state,j.county,item.domain,item.datasetUrl,item.apiUrl,item.externalId,item.licenseName,item.licenseUrl,item.termsUrl,item.attribution,authorization,item.discoveryQuery,JSON.stringify(item.metadata)]);
     insertedOrUpdated++; byKind[item.sourceKind]=(byKind[item.sourceKind]||0)+1;
   }
-  return {queries:queries.length*2,candidates:found.size,insertedOrUpdated,byKind};
+  return {queries:queryCount,candidates:found.size,insertedOrUpdated,byKind};
 }
+
 function socrataRecordId(row:any,index:number): string {
   const id = row?.id ?? row?.sid ?? row?.parcel_id ?? row?.apn ?? row?.parcel_number ?? row?.case_number;
   return id == null ? `row-${index}-${digest(row).slice(0,16)}` : String(id);
@@ -162,6 +180,63 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
     const message=error instanceof Error?error.message:String(error);
     await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
     await queryPg(`UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2 WHERE id=$1`,[sourceId,message]);
+    throw error;
+  }
+}
+
+/** Collects only publicly shared ArcGIS Feature Services carrying explicit open-license metadata. */
+export async function collectApprovedArcgisSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const src=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  const source=src.rows[0];
+  if(!source) throw new Error(`Unknown source ${sourceId}`);
+  if(source.provider!=='arcgis_hub') throw new Error('This collector only accepts ArcGIS sources.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by explicit open-license evidence.');
+  const serviceUrl=new URL(String(source.api_url));serviceUrl.searchParams.set('f','json');
+  const service=await getJson(serviceUrl.toString());
+  if(!Array.isArray(service.layers)) throw new Error('ArcGIS item is not a queryable Feature Service.');
+  const run=await queryPg('INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id',[sourceId,mode]);
+  const runId=run.rows[0].id;
+  let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    for(const layer of service.layers){
+      const layerBase=`${String(source.api_url).replace(/\\/$/,'')}/${Number(layer.id)}`;
+      const idsUrl=new URL(`${layerBase}/query`);
+      idsUrl.searchParams.set('where','1=1');idsUrl.searchParams.set('returnIdsOnly','true');idsUrl.searchParams.set('f','json');
+      const idResult=await getJson(idsUrl.toString());
+      const objectIds=Array.isArray(idResult.objectIds)?idResult.objectIds:[];
+      for(let offset=0;offset<objectIds.length;offset+=PAGE_SIZE){
+        const batch=objectIds.slice(offset,offset+PAGE_SIZE);
+        const pageUrl=new URL(`${layerBase}/query`);
+        pageUrl.searchParams.set('objectIds',batch.join(','));pageUrl.searchParams.set('outFields','*');
+        pageUrl.searchParams.set('returnGeometry','true');pageUrl.searchParams.set('f','json');
+        const page=await getJson(pageUrl.toString());
+        const features=Array.isArray(page.features)?page.features:[];
+        pages++;received+=features.length;
+        for(let i=0;i<features.length;i++){
+          const feature=features[i];const attrs=feature?.attributes;
+          if(!attrs||typeof attrs!=='object'){rejected++;continue;}
+          const externalId=String(attrs.OBJECTID??attrs.objectid??attrs.FID??batch[i]??'');
+          if(!externalId){rejected++;continue;}
+          const payload={attributes:attrs,geometry:feature.geometry??null,layerId:layer.id,layerName:layer.name??''};
+          const hash=digest(payload);
+          const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,`${layer.id}:${externalId}`]);
+          await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+            VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+            ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+            [sourceId,`${layer.id}:${externalId}`,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(payload),hash]);
+          if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+        }
+        await wait(250);
+      }
+    }
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    await queryPg('UPDATE public.data_sources SET last_success_at=now(),consecutive_failures=0,paused_reason=NULL WHERE id=$1',[sourceId]);
+    return {pages,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
+    await queryPg('UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2 WHERE id=$1',[sourceId,message]);
     throw error;
   }
 }
