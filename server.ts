@@ -1857,7 +1857,6 @@ export function createProb8App(): Express {
       cohortTag?: string;
       redeemFreeMonth?: boolean;
     };
-    const requestedPlan: string = plan;
     const requestedEmail = sanitizeEmail(userEmail || session.email);
     if (!requestedEmail || !requestedEmail.includes('@')) {
       res.status(400).json({ ok: false, error: 'A valid user email is required for checkout.' });
@@ -1967,12 +1966,6 @@ export function createProb8App(): Express {
             cohortTag: cleanCohort,
           });
 
-    let useFreeMonth = false;
-    if (requestedPlan === 'pro' && redeemFreeMonth && (transition.user.bankedFreeMonths ?? 0) >= 1 && interval === 'monthly') {
-      transition.user.bankedFreeMonths = Math.max(0, (transition.user.bankedFreeMonths ?? 1) - 1);
-      useFreeMonth = true;
-    }
-
     const updatedUser: RegisteredUserRecord = {
       ...transition.user,
       acquisitionSource: cleanSource,
@@ -1982,6 +1975,7 @@ export function createProb8App(): Express {
     await persistenceStore.upsertUser(updatedUser);
 
     const lockedRate = plan === 'vip_lifetime' ? 0 : updatedUser.lockedPlanPrice ?? getPublicPricingSnapshot(activePaidCount).proMonthlyUsd;
+    const useFreeMonth = false; // Pro checkout exits above until provider-backed checkout is implemented.
     const charge =
       plan === 'vip_lifetime'
         ? { grossUsd: 0, billingInterval: 'monthly' as const, appliedFreeMonth: false }
@@ -2045,9 +2039,6 @@ export function createProb8App(): Express {
     });
 
     if (finalGross > 0) {
-      if (requestedPlan === 'pro' && targetUser.subscriptionTier === 'free') {
-        await creditReferrerPaidConversion(updatedUser, activePaidCount, req);
-      }
       const paidCount = await persistenceStore.getActivePaidSubscriberCount();
       const autoWake = evaluateDormantAutoResume(syncState, paidCount);
       if (autoWake.resumedNow) {
