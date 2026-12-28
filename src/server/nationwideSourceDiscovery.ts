@@ -1,0 +1,167 @@
+import { createHash } from 'node:crypto';
+import { queryPg, isPostgresConfigured } from './postgresPool.ts';
+
+type Provider = 'arcgis_hub' | 'socrata';
+type SourceKind = 'probate_docket' | 'estate_notice' | 'assessor_parcel' | 'recorder_deed' | 'tax_roll' | 'gis' | 'unknown';
+type Authorization = 'approved_open_license' | 'agreement_required' | 'prohibited' | 'pending_review';
+interface Candidate {
+  provider: Provider; sourceKind: SourceKind; title: string; publisher: string;
+  domain: string; datasetUrl: string; apiUrl: string; externalId: string;
+  licenseName: string; licenseUrl: string; termsUrl: string; attribution: string;
+  discoveryQuery: string; metadata: Record<string, unknown>;
+}
+export interface DiscoveryResult { queries: number; candidates: number; insertedOrUpdated: number; byKind: Record<string, number>; }
+export interface CollectionResult { pages: number; received: number; inserted: number; updated: number; unchanged: number; rejected: number; }
+const UA = 'Prob8 Public Records Research/1.0 (+https://prob8.app/data-methodology)';
+const TIMEOUT = 25_000;
+const PAGE_SIZE = 500;
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+
+function classify(text: string): SourceKind {
+  const s = text.toLowerCase();
+  if (/probate|surrogate|estate docket|orphan.?s court/.test(s)) return 'probate_docket';
+  if (/notice to creditors|estate notice|decedent|personal representative/.test(s)) return 'estate_notice';
+  if (/assessor|parcel|property appraisal|property assessment/.test(s)) return 'assessor_parcel';
+  if (/recorder|register of deeds|deed index|land records/.test(s)) return 'recorder_deed';
+  if (/tax roll|property tax/.test(s)) return 'tax_roll';
+  if (/gis|geospatial|feature service/.test(s)) return 'gis';
+  return 'unknown';
+}
+function openLicense(name: string, url: string): boolean {
+  const value = `${name} ${url}`.toLowerCase();
+  return /creative commons.*(cc0|by|by-sa)|creativecommons.org\/licenses\/(by|by-sa|zero)|public domain|open government licence|opendatacommons.org\/licenses\/(odbl|pddl)/.test(value);
+}
+function safeHttpUrl(value: unknown): string {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return '';
+  try { const u = new URL(value); return ['http:', 'https:'].includes(u.protocol) ? u.toString() : ''; } catch { return ''; }
+}
+function arcgisCandidate(item: any, query: string): Candidate | null {
+  const datasetUrl = safeHttpUrl(item.url);
+  if (!datasetUrl) return null;
+  const text = [item.title, item.description, item.tags?.join(' '), item.type].filter(Boolean).join(' ');
+  const sourceKind = classify(text);
+  if (sourceKind === 'unknown') return null;
+  const licenseName = String(item.licenseInfo || '');
+  const licenseUrl = safeHttpUrl(item.licenseUrl || '');
+  const domain = new URL(datasetUrl).hostname.toLowerCase();
+  return { provider:'arcgis_hub', sourceKind, title:String(item.title || 'Untitled dataset'),
+    publisher:String(item.owner || item.accessInformation || 'Unknown publisher'), domain, datasetUrl,
+    apiUrl:datasetUrl, externalId:String(item.id || datasetUrl), licenseName, licenseUrl,
+    termsUrl:safeHttpUrl(item.termsOfUse || ''), attribution:String(item.accessInformation || ''),
+    discoveryQuery:query, metadata:item };
+}
+function socrataCandidate(item: any, query: string): Candidate | null {
+  const resource = item.resource || {};
+  const domain = String(item.metadata?.domain || item.link?.split('/')[2] || '').toLowerCase();
+  const id = String(resource.id || '');
+  if (!domain || !/^[a-z0-9-]+\.socrata\.com$/i.test(domain) || !/^[a-z0-9]{4}-[a-z0-9]{4}$/i.test(id)) return null;
+  const sourceKind = classify([resource.name, resource.description, resource.type].filter(Boolean).join(' '));
+  if (sourceKind === 'unknown') return null;
+  const licenseName = String(item.metadata?.license?.name || resource.license || '');
+  const licenseUrl = safeHttpUrl(item.metadata?.license?.termsLink || resource.license_url || '');
+  const datasetUrl = `https://${domain}/d/${id}`;
+  return { provider:'socrata', sourceKind, title:String(resource.name || 'Untitled dataset'),
+    publisher:String(item.metadata?.owner?.display_name || item.metadata?.owner?.name || 'Unknown publisher'),
+    domain, datasetUrl, apiUrl:`https://${domain}/resource/${id}.json`, externalId:id,
+    licenseName, licenseUrl, termsUrl:safeHttpUrl(item.metadata?.termsOfService || ''),
+    attribution:String(item.metadata?.attribution || ''), discoveryQuery:query, metadata:item };
+}
+async function getJson(url: string): Promise<any> {
+  const response = await fetch(url, { headers:{Accept:'application/json','User-Agent':UA}, signal:AbortSignal.timeout(TIMEOUT) });
+  if ([401,403,429,503].includes(response.status)) throw new Error(`Source discovery paused on HTTP ${response.status} for ${new URL(url).hostname}`);
+  if (!response.ok) throw new Error(`Catalog returned HTTP ${response.status}`);
+  return response.json();
+}
+async function discoverArcgis(query: string): Promise<Candidate[]> {
+  const url = new URL('https://www.arcgis.com/sharing/rest/search');
+  url.searchParams.set('q', query); url.searchParams.set('f','json'); url.searchParams.set('num','100');
+  const json = await getJson(url.toString());
+  return (json.results || []).map((x:any)=>arcgisCandidate(x,query)).filter(Boolean) as Candidate[];
+}
+async function discoverSocrata(query: string): Promise<Candidate[]> {
+  const url = new URL('https://api.us.socrata.com/api/catalog/v1');
+  url.searchParams.set('q',query); url.searchParams.set('limit','100'); url.searchParams.set('only','datasets');
+  const json = await getJson(url.toString());
+  return (json.results || []).map((x:any)=>socrataCandidate(x,query)).filter(Boolean) as Candidate[];
+}
+function jurisdiction(title: string, publisher: string): {state:string|null; county:string|null} {
+  const text = `${title} ${publisher}`;
+  const states: Record<string,string> = {Alabama:'AL',Alaska:'AK',Arizona:'AZ',Arkansas:'AR',California:'CA',Colorado:'CO',Connecticut:'CT',Delaware:'DE',Florida:'FL',Georgia:'GA',Hawaii:'HI',Idaho:'ID',Illinois:'IL',Indiana:'IN',Iowa:'IA',Kansas:'KS',Kentucky:'KY',Louisiana:'LA',Maine:'ME',Maryland:'MD',Massachusetts:'MA',Michigan:'MI',Minnesota:'MN',Mississippi:'MS',Missouri:'MO',Montana:'MT',Nebraska:'NE',Nevada:'NV', 'New Hampshire':'NH','New Jersey':'NJ','New Mexico':'NM','New York':'NY','North Carolina':'NC','North Dakota':'ND',Ohio:'OH',Oklahoma:'OK',Oregon:'OR',Pennsylvania:'PA','Rhode Island':'RI','South Carolina':'SC','South Dakota':'SD',Tennessee:'TN',Texas:'TX',Utah:'UT',Vermont:'VT',Virginia:'VA',Washington:'WA','West Virginia':'WV',Wisconsin:'WI',Wyoming:'WY'};
+  for (const [name,code] of Object.entries(states)) if (new RegExp(`\\b${name}\\b`,'i').test(text)) return {state:code,county:null};
+  return {state:null,county:null};
+}
+export async function discoverNationwideSources(): Promise<DiscoveryResult> {
+  if (!isPostgresConfigured()) throw new Error('DATABASE_URL is required for durable nationwide source discovery.');
+  const queries = ['probate court estate docket','notice to creditors estate probate','county assessor parcel property tax','county recorder deeds land records','property parcel GIS tax roll'];
+  const found = new Map<string,Candidate>();
+  for (const q of queries) {
+    for (const provider of ['arcgis_hub','socrata'] as const) {
+      const items = provider === 'arcgis_hub' ? await discoverArcgis(q) : await discoverSocrata(q);
+      for (const item of items) found.set(`${item.provider}:${item.domain}:${item.externalId}`,item);
+      await wait(1200);
+    }
+  }
+  const byKind: Record<string,number> = {};
+  let insertedOrUpdated = 0;
+  for (const item of found.values()) {
+    const j = jurisdiction(item.title,item.publisher);
+    const authorization: Authorization = openLicense(item.licenseName,item.licenseUrl) ? 'approved_open_license' : 'pending_review';
+    const id = `${item.provider}:${item.domain}:${item.externalId}`;
+    await queryPg(`INSERT INTO public.data_sources
+      (id,provider,source_kind,title,publisher,jurisdiction_state,jurisdiction_county,domain,dataset_url,api_url,external_id,license_name,license_url,terms_url,attribution,authorization_status,discovery_query,source_metadata,last_checked_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,now())
+      ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title,publisher=EXCLUDED.publisher,
+      license_name=EXCLUDED.license_name,license_url=EXCLUDED.license_url,terms_url=EXCLUDED.terms_url,
+      attribution=EXCLUDED.attribution,source_metadata=EXCLUDED.source_metadata,last_checked_at=now()`,
+      [id,item.provider,item.sourceKind,item.title,item.publisher,j.state,j.county,item.domain,item.datasetUrl,item.apiUrl,item.externalId,item.licenseName,item.licenseUrl,item.termsUrl,item.attribution,authorization,item.discoveryQuery,JSON.stringify(item.metadata)]);
+    insertedOrUpdated++; byKind[item.sourceKind]=(byKind[item.sourceKind]||0)+1;
+  }
+  return {queries:queries.length*2,candidates:found.size,insertedOrUpdated,byKind};
+}
+function socrataRecordId(row:any,index:number): string {
+  const id = row?.id ?? row?.sid ?? row?.parcel_id ?? row?.apn ?? row?.parcel_number ?? row?.case_number;
+  return id == null ? `row-${index}-${digest(row).slice(0,16)}` : String(id);
+}
+export async function collectApprovedSocrataSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const src = await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  const source = src.rows[0];
+  if(!source) throw new Error(`Unknown source ${sourceId}`);
+  if(source.provider!=='socrata') throw new Error('This collector only accepts Socrata sources.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by its explicit open-license evidence.');
+  const run = await queryPg(`INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id`,[sourceId,mode]);
+  const runId=run.rows[0].id;
+  let offset=0,pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try {
+    while(pages<2000){
+      const url=new URL(String(source.api_url));
+      url.searchParams.set('$limit',String(PAGE_SIZE));url.searchParams.set('$offset',String(offset));
+      if(mode==='incremental') url.searchParams.set('$order',':updated_at DESC');
+      const rows=await getJson(url.toString());
+      if(!Array.isArray(rows)) throw new Error('Socrata returned a non-array page.');
+      pages++;received+=rows.length;
+      for(let i=0;i<rows.length;i++){
+        const row=rows[i];if(!row||typeof row!=='object'){rejected++;continue;}
+        const externalId=socrataRecordId(row,offset+i);const hash=digest(row);
+        const result=await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256,source_record_updated_at)
+          VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,NULLIF($8,'')::timestamptz)
+          ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true
+          WHERE public.source_observations.payload_sha256 IS DISTINCT FROM EXCLUDED.payload_sha256
+          RETURNING (xmax=0) AS was_inserted`,
+          [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(row),hash,String(row.updated_at||'')]);
+        if(result.rowCount===0) unchanged++; else if(result.rows[0]?.was_inserted) inserted++; else updated++;
+      }
+      if(rows.length<PAGE_SIZE) break;
+      offset+=rows.length;await wait(250);
+    }
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    await queryPg('UPDATE public.data_sources SET last_success_at=now(),consecutive_failures=0,paused_reason=NULL WHERE id=$1',[sourceId]);
+    return {pages,received,inserted,updated,unchanged,rejected};
+  } catch(error) {
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
+    await queryPg(`UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2 WHERE id=$1`,[sourceId,message]);
+    throw error;
+  }
+}
