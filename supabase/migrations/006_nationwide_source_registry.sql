@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS public.data_sources (
   last_modified_at timestamptz,
   consecutive_failures integer NOT NULL DEFAULT 0,
   paused_reason text,
+  next_eligible_at timestamptz,
   UNIQUE(provider, domain, external_id)
 );
 CREATE INDEX IF NOT EXISTS data_sources_jurisdiction_kind_idx
