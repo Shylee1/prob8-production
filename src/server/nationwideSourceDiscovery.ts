@@ -202,7 +202,7 @@ async function persistAssessorMatch(source:any, record:any, externalId:string):P
   const county=fieldValue(record,/^(county|county_name|court_county)$/)||String(source.jurisdiction_county||'');
   const apn=fieldValue(record,/^(apn|parcel_id|parcel_number|parcel_no|parcel)$/);
   const address=fieldValue(record,/(situs_address|property_address|site_address|^address$)/);
-  if(!/^[A-Z]{2}$/.test(state)||(!apn&&!address)) return;
+  if(!/^[A-Z]{2}$/.test(state)||!county||(!apn&&!address)) return;
   const eventType=fieldValue(record,/(sale|deed|transfer|recording).*(status|type)|^(status|record_type|transaction_type)$/);
   const explicitTransfer=/sale|deed|transfer|conveyance|sold/i.test(eventType);
   await queryPg(`UPDATE public.probate_property_candidates SET
@@ -230,7 +230,7 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
   const run = await queryPg(`INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id`,[sourceId,mode]);
   if(!run) throw new Error('Could not create source ingestion run.');
   const runId=run.rows[0].id;
-  let offset=0,pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  let offset=mode==='initial'?Math.max(0,Number(source.last_cursor||0)):0,pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
   try {
     while(pages<2000){
       const url=new URL(String(source.api_url));
@@ -253,12 +253,14 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
         await persistAssessorMatch(source,row,externalId);
       }
       if(rows.length<PAGE_SIZE) break;
-      offset+=rows.length;await wait(250);
+      offset+=rows.length;
+      await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,String(offset)]);
+      await wait(250);
       if(pages>=2000) throw new Error("Socrata source exceeded the 1,000,000-row safety ceiling; checkpointed continuation is required.");
     }
     await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
     await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
-    await queryPg('UPDATE public.data_sources SET last_success_at=now(),consecutive_failures=0,paused_reason=NULL WHERE id=$1',[sourceId]);
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL WHERE id=$1',[sourceId]);
     return {pages,received,inserted,updated,unchanged,rejected};
   } catch(error) {
     const message=error instanceof Error?error.message:String(error);
@@ -291,7 +293,8 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
       idsUrl.searchParams.set('where','1=1');idsUrl.searchParams.set('returnIdsOnly','true');idsUrl.searchParams.set('f','json');
       const idResult=await getJson(idsUrl.toString());
       const objectIds=Array.isArray(idResult.objectIds)?idResult.objectIds:[];
-      for(let offset=0;offset<objectIds.length;offset+=PAGE_SIZE){
+      const resumeOffset=mode==='initial'?Math.max(0,Number(source.last_cursor||0)):0;
+      for(let offset=resumeOffset;offset<objectIds.length;offset+=PAGE_SIZE){
         const batch=objectIds.slice(offset,offset+PAGE_SIZE);
         const pageUrl=new URL(`${layerBase}/query`);
         pageUrl.searchParams.set('objectIds',batch.join(','));pageUrl.searchParams.set('outFields','*');
@@ -316,12 +319,13 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
           await persistProbateEvent(source,payload.attributes,`${layer.id}:${externalId}`);
           await persistAssessorMatch(source,payload.attributes,`${layer.id}:${externalId}`);
         }
+        await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,String(offset+batch.length)]);
         await wait(250);
       }
     }
     await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
     await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
-    await queryPg('UPDATE public.data_sources SET last_success_at=now(),consecutive_failures=0,paused_reason=NULL WHERE id=$1',[sourceId]);
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL WHERE id=$1',[sourceId]);
     return {pages,received,inserted,updated,unchanged,rejected};
   }catch(error){
     const message=error instanceof Error?error.message:String(error);
