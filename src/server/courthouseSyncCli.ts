@@ -151,7 +151,7 @@ async function main() {
   const result = await runAuthorizedProbateFeed(store, initial ? 'initial' : 'incremental');
   const runRecord = executeCourthouseSyncCycle(store.syncStateInstance, slot, {
     timezone: tz,
-    sourceMode: 'live_ingestion',
+    sourceMode: 'live_courthouse_feed',
     liveAdded: result.recordsUpserted,
     liveUpdated: 0,
     livePurgedCases: [],
