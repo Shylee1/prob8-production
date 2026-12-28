@@ -58,7 +58,7 @@ function socrataCandidate(item: any, query: string): Candidate | null {
   const resource = item.resource || {};
   const domain = String(item.metadata?.domain || item.link?.split('/')[2] || '').toLowerCase();
   const id = String(resource.id || '');
-  if (!domain || !/^[a-z0-9-]+\.socrata\.com$/i.test(domain) || !/^[a-z0-9]{4}-[a-z0-9]{4}$/i.test(id)) return null;
+  if (!domain || !/^[a-z0-9.-]+$/i.test(domain) || !/^[a-z0-9]{4}-[a-z0-9]{4}$/i.test(id)) return null;
   const sourceKind = classify([resource.name, resource.description, resource.type].filter(Boolean).join(' '));
   if (sourceKind === 'unknown') return null;
   const licenseName = String(item.metadata?.license?.name || resource.license || '');
@@ -125,8 +125,8 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
   for (const item of found.values()) {
     const j = jurisdiction(item.title,item.publisher,item.discoveryQuery);
     const stateMeta = US_STATES.find(st => st.code === j.state);
-    const countyMatch = `${item.title} ${item.publisher}`.match(/\\b([A-Z][a-z]+(?:\\s+[A-Z][a-z]+)?)\\s+County\\b/);
-    const county = countyMatch?.[1] || null;
+    const county = null; // catalog metadata rarely provides a reliable county-level jurisdiction.
+
     const authorization: Authorization = openLicense(item.licenseName,item.licenseUrl) ? 'approved_open_license' : 'pending_review';
     const id = `${item.provider}:${item.domain}:${item.externalId}`;
     await queryPg(`INSERT INTO public.data_sources
