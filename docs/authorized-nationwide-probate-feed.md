@@ -90,7 +90,7 @@ A source is not automatically collected just because it is publicly viewable. It
 **Minnesota Judicial Branch**
 - Bulk-data page: https://mncourts.gov/help-topics/court-statistics/bulk-data
 - Probate is an explicitly offered **Formal and Informal Probate** extract, delivered weekly on Mondays, limited to public information, under a signed data-use agreement.
-- Published fee schedule (May 2025): $500 initial + $40/month.
+- Published fee schedule (May 2025): $500 initial + $40/month. The State delivers a complete pipe-delimited TXT snapshot weekly via a secure method such as SFTP; each new snapshot replaces the previous full file, and the agreement requires destruction of the prior downloaded copy after installation. The extract removes cases that become non-public or are destroyed, so this source needs a replace-snapshot retention adapter rather than historical raw-payload retention.
 - This is a direct statewide probate data source, subject to the current extract mapping and signed subscriber agreement.
 
 **North Dakota Court System**
