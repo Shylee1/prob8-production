@@ -33,7 +33,7 @@ jobs:
       - run: npm install --no-audit --no-fund
       - name: Validate production database
         run: test -n "$DATABASE_URL" || { echo "DATABASE_URL secret is missing"; exit 1; }
-      - name: Discover official public datasets across all 50 states and DC
-        run: npm run discover:nationwide
-      - name: Ingest explicitly open-licensed Socrata and ArcGIS datasets
+      - name: Load fixed, pre-researched official court and property sources
+        run: npm run seed:sources
+      - name: Ingest only fixed sources with an enabled, authorized adapter
         run: npm run ingest:initial
