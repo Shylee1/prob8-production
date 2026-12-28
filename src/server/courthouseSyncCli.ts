@@ -8,6 +8,7 @@ import {
 import { Prob8PersistenceStore } from './persistenceStore.ts';
 import { isPostgresConfigured } from './postgresPool.ts';
 import { canAutomateSource, type CourtSourceId } from './sourceAccessPolicy.ts';
+import { runAuthorizedProbateFeed } from './authorizedProbateFeed.ts';
 import {
   AUTO_SKIP_TRACE_ON_INGESTION,
   buildBaselineCountyPortalRegistry,
@@ -38,6 +39,7 @@ async function main() {
   const args = process.argv.slice(2);
   const dryRun = args.includes('--dry-run');
   const force = args.includes('--force');
+  const initial = args.includes('--initial');
 
   const rawTz = (parseArg(args, '--tz=') || 'ALL').toUpperCase();
   const tz: TzArg = ['ET', 'CT', 'MT', 'PT'].includes(rawTz) ? (rawTz as TzArg) : 'ALL';
@@ -70,7 +72,7 @@ async function main() {
   }
 
   // Dormant fast-exit (<2s, $0 compute) while awaiting Paid Subscriber #1
-  if (dormancy.paused && !force) {
+  if (dormancy.paused && !force && !initial) {
     console.log(
       JSON.stringify({
         event: 'courthouse_sync_skipped_dormant',
@@ -135,34 +137,40 @@ async function main() {
     await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, 2500)));
   }
 
+  if (!process.env.PROBATE_DATA_API_URL?.trim()) {
+    console.log(JSON.stringify({
+      event: 'courthouse_sync_feed_not_configured',
+      mode: initial ? 'initial' : 'incremental',
+      message: 'Set PROBATE_DATA_API_URL and verify provider bulk/commercial rights before enabling ingestion.',
+      portalsTargeted: targetPortals.length,
+      elapsedMs: Date.now() - startedAt,
+    }));
+    return;
+  }
+
+  const result = await runAuthorizedProbateFeed(store, initial ? 'initial' : 'incremental');
   const runRecord = executeCourthouseSyncCycle(store.syncStateInstance, slot, {
     timezone: tz,
-    sourceMode: 'no_ingestion',
-    liveAdded: 0,
+    sourceMode: 'live_ingestion',
+    liveAdded: result.recordsUpserted,
     liveUpdated: 0,
     livePurgedCases: [],
   });
   await store.persistSyncState(runRecord);
 
-  console.log(
-    JSON.stringify({
-      event: 'courthouse_sync_no_ingestion',
-      runId: runRecord.runId,
-      tz,
-      slot,
-      countiesScanned: 0,
-      countiesPlanned: tzSpec ? tzSpec.countyCount : TOTAL_US_COUNTIES,
-      recordsAdded: runRecord.newFilingsIngested,
-      recordsUpdated: runRecord.existingPropertiesUpdated,
-      ingestionStatus: 'no_source_adapter_executed',
-      portalsTargeted: targetPortals.length,
-      portalsBlockedAuthorization: authorizationBlockedPortals,
-      courthouseSyncPaused: store.syncStateInstance.courthouseSyncPaused,
-      activePaidCount,
-      autoSkipTraceOnIngestion: AUTO_SKIP_TRACE_ON_INGESTION,
-      elapsedMs: Date.now() - startedAt,
-    })
-  );
+  console.log(JSON.stringify({
+    event: 'courthouse_sync_ingestion_complete',
+    runId: runRecord.runId,
+    mode: result.mode,
+    tz,
+    slot,
+    pagesFetched: result.pagesFetched,
+    recordsReceived: result.recordsReceived,
+    recordsUpserted: result.recordsUpserted,
+    duplicateRecords: result.duplicateRecords,
+    source: result.source,
+    elapsedMs: Date.now() - startedAt,
+  }));
 }
 
 main().catch((err) => {
