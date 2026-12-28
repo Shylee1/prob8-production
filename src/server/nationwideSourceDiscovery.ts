@@ -254,6 +254,7 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
   const source = src.rows[0];
   if(!source) throw new Error(`Unknown source ${sourceId}`);
   if(source.provider!=='socrata') throw new Error('This collector only accepts Socrata sources.');
+  if(mode==='incremental' && !source.last_success_at) throw new Error('Socrata incremental sync requires a completed initial ingestion first.');
   if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by its explicit open-license evidence.');
   const run = await queryPg(`INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id`,[sourceId,mode]);
   if(!run) throw new Error('Could not create source ingestion run.');
