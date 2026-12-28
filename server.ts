@@ -298,49 +298,21 @@ async function runCourthouseSyncAndPurge(
       courthouseSyncPaused: true,
       activePaidCount,
       autoSkipTraceOnIngestion: AUTO_SKIP_TRACE_ON_INGESTION,
-      totalCountiesCovered: TOTAL_US_COUNTIES,
+      totalCountiesCovered: 0,
+      countiesPlanned: TOTAL_US_COUNTIES,
     };
-  }
-
-  let liveAdded: number | undefined;
-  let liveUpdated: number | undefined;
-  let livePurgedCases: string[] | undefined = options?.livePurgedCases;
-  let sourceMode: 'live_courthouse_feed' | 'hybrid_assessor_engine' = 'hybrid_assessor_engine';
-
-  const feedUrl = process.env.PROBATE_DATA_API_URL?.trim();
-  if (feedUrl && isSafeExternalWebhookUrl(feedUrl).safe) {
-    try {
-      const headers: Record<string, string> = { Accept: 'application/json' };
-      if (process.env.PROBATE_DATA_API_KEY?.trim()) {
-        headers.Authorization = `Bearer ${process.env.PROBATE_DATA_API_KEY.trim()}`;
-      }
-      const resp = await fetch(feedUrl, { headers, signal: AbortSignal.timeout(4000) });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          newCount?: number;
-          updatedCount?: number;
-          purgedCases?: string[];
-        };
-        sourceMode = 'live_courthouse_feed';
-        if (typeof data.newCount === 'number') liveAdded = data.newCount;
-        if (typeof data.updatedCount === 'number') liveUpdated = data.updatedCount;
-        if (Array.isArray(data.purgedCases)) livePurgedCases = data.purgedCases.map(String);
-      }
-    } catch {
-      // Fall back cleanly to deterministic nationwide courthouse & assessor cycle
-    }
   }
 
   const storedProperties = await persistenceStore.getAllProperties();
   const runRecord = executeCourthouseSyncCycle(syncState, slotLabel, {
     timezone: options?.timezone || 'ALL',
-    sourceMode,
-    liveAdded: liveAdded ?? 0,
-    liveUpdated: liveUpdated ?? 0,
-    livePurgedCases: livePurgedCases ?? [],
+    sourceMode: 'no_ingestion',
+    liveAdded: 0,
+    liveUpdated: 0,
+    livePurgedCases: [],
     reenteredCases: options?.reenteredCases,
   });
-  syncState.totalNationwideActive = Math.max(syncState.totalNationwideActive, storedProperties.length);
+  syncState.totalNationwideActive = storedProperties.length;
   persistenceStore.persistSyncState(runRecord);
 
   // Invalidate cached search payloads so Discover immediately reflects database & imported updates
@@ -356,7 +328,8 @@ async function runCourthouseSyncAndPurge(
   return {
     ok: true,
     ...runRecord,
-    totalCountiesCovered: TOTAL_US_COUNTIES,
+    totalCountiesCovered: 0,
+    countiesPlanned: TOTAL_US_COUNTIES,
     timezoneSchedule: US_SYNC_TIMEZONES.map((z) => ({
       ...z,
       windows: ['11:00 AM', '4:00 PM'],
@@ -1899,6 +1872,16 @@ export function createProb8App(): Express {
     }
     if (plan === 'vip_lifetime' && !isAdmin) {
       res.status(403).json({ ok: false, error: 'VIP Lifetime is restricted to Founder Admin dashboard assignment only (no public checkout or codes).' });
+      return;
+    }
+
+    // Fail closed until a provider-backed checkout session and verified webhook are implemented.
+    // Never grant paid access or create a paid ledger entry from a client request alone.
+    if (plan === 'pro') {
+      res.status(503).json({
+        ok: false,
+        error: 'Paid checkout is temporarily unavailable because verified payment-provider checkout is not configured. No subscription or payment was created.',
+      });
       return;
     }
     const cleanPromo = promoCode ? String(promoCode).trim().toUpperCase() : undefined;

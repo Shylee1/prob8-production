@@ -35,17 +35,23 @@ test('courthouseSync runs 8 daily staggered slots (11 AM & 4 PM across ET, CT, M
   const mon10amEt = new Date('2026-11-16T15:00:00Z');
   assert.match(computeNextWeekdaySyncLabel(mon10amEt), /11:00 AM ET/);
 
-  // Cycle execution adds, updates clerk notes, purges unavailable, and handles probate re-entry
-  const state = createInitialCourthouseState(153);
+  // A scheduler heartbeat records its planned slot without inventing source activity
+  const state = createInitialCourthouseState(0);
   const run = executeCourthouseSyncCycle(state, slotCt16.slotLabel!, {
     timezone: 'CT',
     reenteredCases: ['2025-PR-1091'],
   });
-  assert.equal(run.countiesScanned, 1389);
+  assert.equal(run.countiesScanned, 0);
   assert.equal(run.reenteredProbateCount, 1);
   assert.equal(state.purgedCaseIds.has('2025-PR-1091'), false);
   assert.equal(state.reenteredCaseIds.has('2025-PR-1091'), true);
-  assert.ok(run.clerkNotesAppended > 0);
-  assert.ok(state.updatedCaseMilestones.size > 0);
-  assert.equal(state.syncHistory.length, 2);
+  assert.equal(run.newFilingsIngested, 0);
+  assert.equal(run.existingPropertiesUpdated, 0);
+  assert.equal(run.soldPropertiesPurged, 0);
+  assert.equal(run.clerkNotesAppended, 0);
+  assert.equal(run.docketsRefreshed, 0);
+  assert.equal(run.sourceMode, 'no_ingestion');
+  assert.equal(state.updatedCaseMilestones.size, 0);
+  assert.equal(state.purgedCaseIds.size, 0);
+  assert.equal(state.syncHistory.length, 1);
 });

@@ -106,6 +106,19 @@ test('§2.1-§2.3 security headers, spoofed header rejection, auth lifecycle, RB
     });
     assert.equal(memberVipCheckout.status, 403);
 
+    const memberProCheckout = await fetch(`${baseUrl}/api/checkout/process`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regData.sessionToken}`,
+      },
+      body: JSON.stringify({ plan: 'pro', userEmail: memberEmail }),
+    });
+    assert.equal(memberProCheckout.status, 503);
+    const blockedCheckout = (await memberProCheckout.json()) as { ok: boolean; error: string };
+    assert.equal(blockedCheckout.ok, false);
+    assert.match(blockedCheckout.error, /No subscription or payment was created/);
+
     // Refresh token rotation invalidates prior refresh token
     const refresh1 = await fetch(`${baseUrl}/api/auth/session/refresh`, {
       method: 'POST',
