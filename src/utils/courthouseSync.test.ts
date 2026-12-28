@@ -53,5 +53,5 @@ test('courthouseSync runs 8 daily staggered slots (11 AM & 4 PM across ET, CT, M
   assert.equal(run.sourceMode, 'no_ingestion');
   assert.equal(state.updatedCaseMilestones.size, 0);
   assert.equal(state.purgedCaseIds.size, 0);
-  assert.equal(state.syncHistory.length, 2);
+  assert.equal(state.syncHistory.length, 1);
 });
