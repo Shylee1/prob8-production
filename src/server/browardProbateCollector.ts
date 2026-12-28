@@ -187,11 +187,33 @@ export async function runBrowardProbateCollector(
   if (!run) throw new Error('Could not create Broward source ingestion run.');
   const runId = run.rows[0].id;
   let pages = 0, records = 0, inserted = 0;
+  let resume = { windowIndex: 0, methodIndex: 0, page: 1 };
+  if (mode === 'initial' && source.last_cursor) {
+    try {
+      const parsed = JSON.parse(String(source.last_cursor));
+      if (Number.isInteger(parsed.windowIndex) && Number.isInteger(parsed.methodIndex) && Number.isInteger(parsed.page)) {
+        resume = { windowIndex: Math.max(0, parsed.windowIndex), methodIndex: Math.max(0, parsed.methodIndex), page: Math.max(1, parsed.page) };
+      }
+    } catch {
+      throw new Error('Broward initial-ingestion checkpoint is invalid; refusing to restart at an unknown position.');
+    }
+  }
 
   try {
-    for (const window of windows) {
-      for (const method of ['search_cases_filed', 'search_disposition'] as const) {
-        for (let page = 1; page <= MAX_PAGES_PER_QUERY; page++) {
+    const methods = ['search_cases_filed', 'search_disposition'] as const;
+    for (let windowIndex = resume.windowIndex; windowIndex < windows.length; windowIndex++) {
+      const window = windows[windowIndex];
+      const firstMethod = windowIndex === resume.windowIndex ? resume.methodIndex : 0;
+      for (let methodIndex = firstMethod; methodIndex < methods.length; methodIndex++) {
+        const method = methods[methodIndex];
+        const firstPage = windowIndex === resume.windowIndex && methodIndex === resume.methodIndex ? resume.page : 1;
+        for (let page = firstPage; page <= MAX_PAGES_PER_QUERY; page++) {
+          // Persist before each request. A crash repeats at most one idempotent page.
+          if (mode === 'initial') {
+            await queryPg('UPDATE public.data_sources SET last_cursor=$2 WHERE id=$1', [
+              sourceId, JSON.stringify({ windowIndex, methodIndex, page })
+            ]);
+          }
           const url = buildBrowardSearchUrl(method, window, page, apiKey, mode);
           const rows = await fetchPage(url);
           pages += 1;
