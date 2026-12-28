@@ -336,12 +336,12 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
           await persistAssessorMatch(source,payload.attributes,`${layer.id}:${externalId}`);
         }
         await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,String(offset+batch.length)]);
-        await wait(250);
+        await wait(2000);
       }
     }
     await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
     await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
-    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL WHERE id=$1',[sourceId]);
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
     return {pages,received,inserted,updated,unchanged,rejected};
   }catch(error){
     const message=error instanceof Error?error.message:String(error);
