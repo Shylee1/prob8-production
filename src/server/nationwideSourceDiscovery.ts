@@ -32,7 +32,8 @@ function classify(text: string): SourceKind {
 }
 function openLicense(name: string, url: string): boolean {
   const value = `${name} ${url}`.toLowerCase();
-  return /creative commons.*(cc0|by|by-sa)|creativecommons.org\/licenses\/(by|by-sa|zero)|public domain|open government licence|opendatacommons.org\/licenses\/(odbl|pddl)/.test(value);
+  const restricted = /non.?commercial|no.?derivatives|\\bcc.?by.?nc\\b|\\bcc.?by.?nd\\b|by-nc|by-nd/.test(value);
+  return !restricted && /creative commons.*attribution|\\bcc0\\b|\\bcc by(?:-sa)?\\b|creativecommons.org\\/licenses\\/(by|by-sa|zero)|public domain|open government licence|opendatacommons.org\\/licenses\\/(odbl|pddl)/.test(value);
 }
 function safeHttpUrl(value: unknown): string {
   if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return '';
@@ -111,7 +112,7 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
       for (const provider of ['arcgis_hub','socrata'] as const) {
         const items = provider === 'arcgis_hub' ? await discoverArcgis(q) : await discoverSocrata(q);
         for (const item of items) {
-          const j = jurisdiction(item.title,item.publisher,item.discoveryQuery);
+          const j = jurisdiction(item.title,item.publisher);
           if (j.state && j.state !== state.code) continue;
           found.set(`${item.provider}:${item.domain}:${item.externalId}`,item);
         }
@@ -152,10 +153,12 @@ async function persistProbateEvent(source:any, record:any, externalId:string):Pr
   const county=fieldValue(record,/^(county|county_name|court_county|jurisdiction_county)$/)||String(source.jurisdiction_county||'');
   const caseNumber=fieldValue(record,/(case|docket|estate).*(number|no|id)|^(caseno|docketno)$/);
   if(!/^[A-Z]{2}$/.test(state)||!county||!caseNumber) return;
-  const decedent=fieldValue(record,/(decedent|estate|subject|party).*(name)?/);
-  const address=fieldValue(record,/(property|site|situs|street).*(address)?|^address$/);
-  const apn=fieldValue(record,/(apn|parcel).*(id|number|no)?/);
-  const eventDate=fieldValue(record,/(filing|filed|event|record).*(date|at)?/);
+  const decedent=fieldValue(record,/(decedent.*name|estate.*name|subject.*name|party.*name)/);
+  const address=fieldValue(record,/(property.*address|site.*address|situs.*address|street.*address|^address$)/);
+  const apn=fieldValue(record,/^(apn|parcel_id|parcel_number|parcel_no|parcel)$/);
+  const rawEventDate=fieldValue(record,/(filing|filed|event|record).*(date|at)?/);
+  const parsedEventDate=rawEventDate ? new Date(rawEventDate) : null;
+  const eventDate=parsedEventDate && !Number.isNaN(parsedEventDate.getTime()) ? parsedEventDate.toISOString().slice(0,10) : '';
   const status=fieldValue(record,/(case|estate).*(status|disposition)/)||'unknown';
   const sourceUrl=fieldValue(record,/(source|docket|record).*(url|link)|^url$/);
   await queryPg(`INSERT INTO public.probate_case_events
