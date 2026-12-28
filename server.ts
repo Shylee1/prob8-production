@@ -1975,6 +1975,7 @@ export function createProb8App(): Express {
     await persistenceStore.upsertUser(updatedUser);
 
     const lockedRate = plan === 'vip_lifetime' ? 0 : updatedUser.lockedPlanPrice ?? getPublicPricingSnapshot(activePaidCount).proMonthlyUsd;
+    const useFreeMonth = false; // Pro checkout exits above until provider-backed checkout is implemented.
     const charge =
       plan === 'vip_lifetime'
         ? { grossUsd: 0, billingInterval: 'monthly' as const, appliedFreeMonth: false }
@@ -1986,7 +1987,6 @@ export function createProb8App(): Express {
           });
 
     const finalGross = charge.grossUsd;
-    const useFreeMonth = false; // Pro checkout exits above until provider-backed checkout is implemented.
     const feePct = safeProcessor === 'paypal' || safeProcessor === 'paypal_legacy' ? 0.0349 : 0.0289;
     const feeFixed = safeProcessor === 'paypal' || safeProcessor === 'paypal_legacy' ? 0.49 : 0.29;
     const feeUsd = Number((finalGross > 0 ? finalGross * feePct + feeFixed : 0).toFixed(2));
