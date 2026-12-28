@@ -146,8 +146,12 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
       (id,provider,source_kind,title,publisher,jurisdiction_state,jurisdiction_county,jurisdiction_timezone,domain,dataset_url,api_url,external_id,license_name,license_url,terms_url,attribution,authorization_status,discovery_query,source_metadata,last_checked_at)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,now())
       ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title,publisher=EXCLUDED.publisher,
+      jurisdiction_state=COALESCE(EXCLUDED.jurisdiction_state,public.data_sources.jurisdiction_state),
+      jurisdiction_county=COALESCE(EXCLUDED.jurisdiction_county,public.data_sources.jurisdiction_county),
+      jurisdiction_timezone=COALESCE(EXCLUDED.jurisdiction_timezone,public.data_sources.jurisdiction_timezone),
       license_name=EXCLUDED.license_name,license_url=EXCLUDED.license_url,terms_url=EXCLUDED.terms_url,
-      attribution=EXCLUDED.attribution,source_metadata=EXCLUDED.source_metadata,last_checked_at=now()`,
+      attribution=EXCLUDED.attribution,authorization_status=EXCLUDED.authorization_status,
+      source_metadata=EXCLUDED.source_metadata,last_checked_at=now()`,
       [id,item.provider,item.sourceKind,item.title,item.publisher,j.state,county,stateMeta?.timezone || null,item.domain,item.datasetUrl,item.apiUrl,item.externalId,item.licenseName,item.licenseUrl,item.termsUrl,item.attribution,authorization,item.discoveryQuery,JSON.stringify(item.metadata)]);
     insertedOrUpdated++; byKind[item.sourceKind]=(byKind[item.sourceKind]||0)+1;
   }
