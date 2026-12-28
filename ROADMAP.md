@@ -191,6 +191,13 @@
 
 
 
+
+- [ ] **13.6 Merchant-of-Record Selection & Affiliate Payout Fit:**
+  - Evaluate FastSpring, PayPro Global, and Verifone 2Checkout/2Monetize against written acceptance of Prob8's probate/real-estate-investor SaaS use case, SaaS subscription lifecycle, sales-tax/VAT remittance scope, data portability, dispute/refund rules, payout reserves/holds, termination/appeal process, and total fee schedule.
+  - Validate affiliate onboarding, tax-form collection, payout rails, 30-day maturation, monthly payday, configurable commission tiers, milestone bonuses, clawbacks, and whether the Founder can review and approve a complete payout batch at least three business days before release.
+  - Treat PayPal Complete Payments as a PSP/platform-payments option, not a Merchant of Record; confirm partner approval requirements and seller-of-record/tax responsibilities before considering it.
+  - Do not select a provider based on marketing claims or consumer reviews alone. Obtain written answers and contract terms; retain Prob8's own customer/subscription/commission ledger and export capability to reduce lock-in.
+
 ## 14. Evidence-Based Property Data, Discover Map & Display Integrity
 - [ ] **14.1 Reconcile Legacy Completion Claims Against the Actual Repository and Deployment:**
   - Re-audit previously checked roadmap items against current source, tests, migrations, CI runs, and a deployed preview. Change status to complete only when evidence exists; label implemented-but-unverified, partial, blocked, or absent accurately.
