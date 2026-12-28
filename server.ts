@@ -563,12 +563,12 @@ export function createProb8App(): Express {
       }
     }
     const seedSummary = await ensureSeededFromRepoChunks(persistenceStore).catch(() => null);
-    if (pgConfigured && !pgReachable) {
+    if (!pgConfigured || !pgReachable) {
       res.status(503).json({
         ok: false,
         status: 'degraded',
-        postgresConfigured: true,
-        postgresReachable: false,
+        postgresConfigured: pgConfigured,
+        postgresReachable: pgConfigured ? false : null,
       });
       return;
     }
@@ -1857,6 +1857,7 @@ export function createProb8App(): Express {
       cohortTag?: string;
       redeemFreeMonth?: boolean;
     };
+    const requestedPlan: string = plan;
     const requestedEmail = sanitizeEmail(userEmail || session.email);
     if (!requestedEmail || !requestedEmail.includes('@')) {
       res.status(400).json({ ok: false, error: 'A valid user email is required for checkout.' });
@@ -1967,7 +1968,7 @@ export function createProb8App(): Express {
           });
 
     let useFreeMonth = false;
-    if (plan === 'pro' && redeemFreeMonth && (transition.user.bankedFreeMonths ?? 0) >= 1 && interval === 'monthly') {
+    if (requestedPlan === 'pro' && redeemFreeMonth && (transition.user.bankedFreeMonths ?? 0) >= 1 && interval === 'monthly') {
       transition.user.bankedFreeMonths = Math.max(0, (transition.user.bankedFreeMonths ?? 1) - 1);
       useFreeMonth = true;
     }
@@ -2044,7 +2045,7 @@ export function createProb8App(): Express {
     });
 
     if (finalGross > 0) {
-      if (plan === 'pro' && targetUser.subscriptionTier === 'free') {
+      if (requestedPlan === 'pro' && targetUser.subscriptionTier === 'free') {
         await creditReferrerPaidConversion(updatedUser, activePaidCount, req);
       }
       const paidCount = await persistenceStore.getActivePaidSubscriberCount();

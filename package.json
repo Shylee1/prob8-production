@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/*.test.ts",
+    "test": "tsx --test src/utils/*.test.ts src/server/*.test.ts",
     "hydrate:us": "tsx src/server/hydrateUsCli.ts",
     "sync:courthouse": "tsx src/server/courthouseSyncCli.ts",
     "sync:android": "npx cap sync android",
