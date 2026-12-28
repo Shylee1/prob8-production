@@ -17,7 +17,7 @@ async function main(){
   const mode=args.includes('--initial')?'initial':'incremental';
   const max=Math.max(1,Math.min(1000,Number(args.find(a=>a.startsWith('--max='))?.split('=')[1]||100)));
   const tz=(args.find(a=>a.startsWith('--tz='))?.split('=')[1]||'ALL').toUpperCase();
-  const sources=await queryPg(`SELECT id,provider FROM public.data_sources
+  const sources=await queryPg(`SELECT id,provider,adapter_key FROM public.data_sources
     WHERE provider IN ('socrata','arcgis_hub')
       AND adapter_key IN ('socrata_soda','arcgis_feature_service')
       AND authorization_status='approved_open_license'
