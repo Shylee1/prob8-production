@@ -85,6 +85,41 @@ A source is not automatically collected just because it is publicly viewable. It
 - API requires an approved account, authentication key, notarized AOSC-15-18 form and prepaid units. Published charges: $0.20/API unit, $110/month per bulk folder, $420/month for official-record images. Files remain available for 30 days. The Clerk's agreement assigns a maximum requests-per-minute limit to each approved account; the numeric limit is not publicly displayed.
 - **Automation status: approved commercial account required.** This is a confirmed deed/official-record reconciliation source, not a verified probate-docket discovery feed.
 
+### Additional confirmed probate bulk programs
+
+**Minnesota Judicial Branch**
+- Bulk-data page: https://mncourts.gov/help-topics/court-statistics/bulk-data
+- Probate is an explicitly offered **Formal and Informal Probate** extract, delivered weekly on Mondays, limited to public information, under a signed data-use agreement.
+- Published fee schedule (May 2025): $500 initial + $40/month.
+- This is a direct statewide probate data source, subject to the current extract mapping and signed subscriber agreement.
+
+**North Dakota Court System**
+- Bulk-data agreement: https://www.ndcourts.gov/Media/Default/court-administration/information-technology/bulk-data/Bulk%20Data%20-%20Information.pdf
+- Annual license: $4,200. The subscriber must download each updated version within 48 hours and remove records later identified as sealed/restricted.
+- Confirm probate data fields and file delivery with the Court Administrator before activation.
+
+**Arkansas Administrative Office of the Courts**
+- Data request page: https://arcourts.gov/administration/orjs/data-requests
+- The AOC expressly accepts company requests for compiled civil, probate and domestic case data. Required documents include the compilation request, compiled-records license agreement and performance bond.
+- This is a formal data-compilation program, not an anonymous API. Request probate-only scope, delivery cadence, schema and fees.
+
+**Indiana Office of Court Services - approved bulk data**
+- Bulk program: https://www.in.gov/courts/iocs/statistics/bulk-data/
+- MyCase's public UI prohibits automation, but the separate approved bulk-data program permits distribution after application approval and signed user agreement.
+- Messaging updates are approximately every 15 minutes. Published pricing: $0.10 per open/new case by file drop, $0.15 by messaging, $0.01 per closed case; previously provided updates are free.
+- This is the permitted path to evaluate instead of scraping MyCase.
+
+**Polk County, Florida Clerk**
+- Bulk subscriber portal: https://pro.polkcountyclerk.net/PRR/Home/BulkDataSubscriber
+- Explicitly offers daily weekday Probate court data in ASCII comma-delimited files over secure FTP.
+- Published fee: $75/month for daily subscription per court division; historical files $100/year per division. Notarized subscription and bulk-access agreements plus escrow are required.
+- This is a particularly direct county-level probate feed.
+
+**Washington State Administrative Office of the Courts**
+- Data dissemination page: https://www.courts.wa.gov/appellate_trial_courts/aocwho/?fa=atc_aocwho.display&fileID=msd&section=DataDissemination
+- Official Probate Filing Index contains the prior week's probate filings, delivered weekly, for $1,200/year.
+- The AOC lists courts currently missing from the index during system reconfiguration; obtain the current missing-court list and index layout before activation.
+
 ## Important distinction: public search versus bulk acquisition
 
 A portal may let a person search an individual case while explicitly prohibiting automated collection, commercial reuse, or bulk distribution. Those are different permissions. The source registry records those differences rather than treating every public search page as an ingestion API.
