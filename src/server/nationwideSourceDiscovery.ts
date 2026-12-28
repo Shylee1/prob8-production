@@ -32,8 +32,8 @@ function classify(text: string): SourceKind {
 }
 function openLicense(name: string, url: string): boolean {
   const value = `${name} ${url}`.toLowerCase();
-  const restricted = /non.?commercial|no.?derivatives|\\bcc.?by.?nc\\b|\\bcc.?by.?nd\\b|by-nc|by-nd/.test(value);
-  return !restricted && /creative commons.*attribution|\\bcc0\\b|\\bcc by(?:-sa)?\\b|creativecommons.org\\/licenses\\/(by|by-sa|zero)|public domain|open government licence|opendatacommons.org\\/licenses\\/(odbl|pddl)/.test(value);
+  const restricted = /non.?commercial|no.?derivatives|\bcc.?by.?nc\b|\bcc.?by.?nd\b|by-nc|by-nd/.test(value);
+  return !restricted && /creative commons.*attribution|\bcc0\b|\bcc by(?:-sa)?\b|creativecommons.org\/licenses\/(by|by-sa|zero)|public domain|open government licence|opendatacommons.org\/licenses\/(odbl|pddl)/.test(value);
 }
 function safeHttpUrl(value: unknown): string {
   if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return '';
@@ -124,10 +124,11 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
   const byKind: Record<string,number> = {};
   let insertedOrUpdated = 0;
   for (const item of found.values()) {
-    const j = jurisdiction(item.title,item.publisher,item.discoveryQuery);
+    const j = jurisdiction(item.title,item.publisher);
     const stateMeta = US_STATES.find(st => st.code === j.state);
-    const county = null; // catalog metadata rarely provides a reliable county-level jurisdiction.
+    const countyMatch = \`${item.title} ${item.publisher}\`.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+County\b/i);
 
+    const county = countyMatch?.[1] || null;
     const authorization: Authorization = openLicense(item.licenseName,item.licenseUrl) ? 'approved_open_license' : 'pending_review';
     const id = `${item.provider}:${item.domain}:${item.externalId}`;
     await queryPg(`INSERT INTO public.data_sources
