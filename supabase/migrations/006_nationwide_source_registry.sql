@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS public.data_sources (
   publisher text,
   jurisdiction_state char(2),
   jurisdiction_county text,
+  jurisdiction_timezone char(2),
   domain text NOT NULL,
   dataset_url text NOT NULL,
   api_url text,
