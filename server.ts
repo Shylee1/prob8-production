@@ -1870,6 +1870,7 @@ export function createProb8App(): Express {
       res.status(400).json({ ok: false, error: 'Unsupported subscription plan.' });
       return;
     }
+    const fulfillmentPlan = String(plan);
     if (plan === 'vip_lifetime' && !isAdmin) {
       res.status(403).json({ ok: false, error: 'VIP Lifetime is restricted to Founder Admin dashboard assignment only (no public checkout or codes).' });
       return;
@@ -1967,7 +1968,7 @@ export function createProb8App(): Express {
           });
 
     let useFreeMonth = false;
-    if (plan === 'pro' && redeemFreeMonth && (transition.user.bankedFreeMonths ?? 0) >= 1 && interval === 'monthly') {
+    if (fulfillmentPlan === 'pro' && redeemFreeMonth && (transition.user.bankedFreeMonths ?? 0) >= 1 && interval === 'monthly') {
       transition.user.bankedFreeMonths = Math.max(0, (transition.user.bankedFreeMonths ?? 1) - 1);
       useFreeMonth = true;
     }
@@ -2044,7 +2045,7 @@ export function createProb8App(): Express {
     });
 
     if (finalGross > 0) {
-      if (plan === 'pro' && targetUser.subscriptionTier === 'free') {
+      if (fulfillmentPlan === 'pro' && targetUser.subscriptionTier === 'free') {
         await creditReferrerPaidConversion(updatedUser, activePaidCount, req);
       }
       const paidCount = await persistenceStore.getActivePaidSubscriberCount();
