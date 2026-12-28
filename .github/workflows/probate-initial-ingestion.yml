@@ -1,0 +1,43 @@
+name: Prob8 Initial Nationwide Probate Acquisition
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_authorized_feed:
+        description: "Confirm the configured provider agreement permits commercial nationwide bulk ingestion"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prob8-initial-nationwide-ingestion
+  cancel-in-progress: false
+
+jobs:
+  acquire:
+    if: inputs.confirm_authorized_feed == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      PROBATE_DATA_API_URL: ${{ secrets.PROBATE_DATA_API_URL }}
+      PROBATE_DATA_API_KEY: ${{ secrets.PROBATE_DATA_API_KEY }}
+      PROBATE_DATA_API_AUTHORIZED: ${{ secrets.PROBATE_DATA_API_AUTHORIZED }}
+      NODE_ENV: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Validate required production configuration
+        run: |
+          test -n "$DATABASE_URL" || { echo "DATABASE_URL secret is missing"; exit 1; }
+          test -n "$PROBATE_DATA_API_URL" || { echo "PROBATE_DATA_API_URL secret is missing"; exit 1; }
+          test "$PROBATE_DATA_API_AUTHORIZED" = "true" || { echo "PROBATE_DATA_API_AUTHORIZED must be true after provider authorization"; exit 1; }
+      - name: Run full initial nationwide acquisition
+        run: npm run ingest:initial
