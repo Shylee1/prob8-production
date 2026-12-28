@@ -1,8 +1,22 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { buildSocrataPageUrl } from './nationwideSourceDiscovery.ts';
 
 describe('nationwide source discovery primitives',()=>{
+  it('uses a timestamp delta with a bounded overlap for recurring Socrata runs',()=>{
+    const url=new URL(buildSocrataPageUrl('https://data.example.gov/resource/abcd-1234.json',0,'incremental','2026-12-28T12:00:00.000Z'));
+    assert.equal(url.searchParams.get('$limit'),'500');
+    assert.equal(url.searchParams.get('$offset'),'0');
+    assert.equal(url.searchParams.get('$where'),":updated_at >= '2026-12-28T11:55:00.000Z'");
+    assert.equal(url.searchParams.get('$order'),':updated_at ASC');
+  });
+  it('keeps initial Socrata acquisition as a full paginated scan',()=>{
+    const url=new URL(buildSocrataPageUrl('https://data.example.gov/resource/abcd-1234.json',1000,'initial','2026-12-28T12:00:00.000Z'));
+    assert.equal(url.searchParams.get('$offset'),'1000');
+    assert.equal(url.searchParams.has('$where'),false);
+  });
+
   it('uses stable hashes for idempotent raw observations',()=>{
     const row={parcel_id:'00123',address:'10 Main St'};
     const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
