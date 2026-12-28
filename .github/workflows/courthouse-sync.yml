@@ -53,9 +53,6 @@ jobs:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       CRON_SECRET: ${{ secrets.CRON_SECRET }}
       PROB8_APP_URL: ${{ secrets.PROB8_APP_URL }}
-      PROBATE_DATA_API_URL: ${{ secrets.PROBATE_DATA_API_URL }}
-      PROBATE_DATA_API_KEY: ${{ secrets.PROBATE_DATA_API_KEY }}
-      PROBATE_DATA_API_AUTHORIZED: ${{ secrets.PROBATE_DATA_API_AUTHORIZED }}
       NODE_ENV: production
     steps:
       - name: Checkout repository
@@ -94,13 +91,8 @@ jobs:
             echo "force=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Run Courthouse Sync Worker (shared authorized-feed ingestion)
-        run: |
-          EXTRA=""
-          if [ "${{ steps.meta.outputs.force }}" = "true" ]; then
-            EXTRA="--force"
-          fi
-          npm run sync:courthouse -- --tz="${{ steps.meta.outputs.tz }}" --slot="${{ steps.meta.outputs.slot }}" --jitter-minutes=25 $EXTRA
+      - name: Run nationwide public-record source refresh
+        run: npm run sync:nationwide -- --tz="${{ steps.meta.outputs.tz }}"
 
       - name: Notify CRON_SECRET-guarded /api/county-sync cache refresher (optional)
         if: env.PROB8_APP_URL != '' && env.CRON_SECRET != ''
