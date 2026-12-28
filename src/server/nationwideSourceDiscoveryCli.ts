@@ -18,6 +18,7 @@ async function main(){
   const mode=args.includes('--initial')?'initial':'incremental';
   const max=Math.max(1,Math.min(1000,Number(args.find(a=>a.startsWith('--max='))?.split('=')[1]||100)));
   const tz=(args.find(a=>a.startsWith('--tz='))?.split('=')[1]||'ALL').toUpperCase();
+  await queryPg(`UPDATE public.data_sources SET adapter_key=CASE provider WHEN 'socrata' THEN 'socrata_soda' WHEN 'arcgis_hub' THEN 'arcgis_feature_service' ELSE adapter_key END WHERE adapter_key IS NULL AND authorization_status='approved_open_license' AND provider IN ('socrata','arcgis_hub') AND license_url IS NOT NULL AND NULLIF(trim(license_name),'') IS NOT NULL`);
   const sources=await queryPg(`SELECT id,provider,adapter_key FROM public.data_sources
     WHERE provider IN ('socrata','arcgis_hub','court_portal')
       AND adapter_key IN ('socrata_soda','arcgis_feature_service','broward_clerk_api')
