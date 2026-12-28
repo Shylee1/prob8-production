@@ -7,11 +7,11 @@ ALTER TABLE public.data_sources
   CHECK (authorization_status IN ('approved_open_license','approved_contract','agreement_required','prohibited','pending_review'));
 
 INSERT INTO public.data_sources
-(id,provider,source_kind,title,publisher,jurisdiction_state,jurisdiction_county,domain,dataset_url,api_url,external_id,
+(id,provider,source_kind,title,publisher,jurisdiction_state,jurisdiction_county,jurisdiction_timezone,domain,dataset_url,api_url,external_id,
  authorization_status,adapter_key,search_url,request_method,query_parameters,access_terms_status,permission_basis,
  published_rate_limit,internal_min_interval_ms,max_requests_per_run,source_coverage,research_checked_at,research_notes,source_metadata)
 VALUES
-('fl-broward-probate-api','court_portal','probate_docket','Broward County Clerk - Commercial Probate Case API','Broward County Clerk of Courts, 17th Judicial Circuit','FL','Broward','api.browardclerk.org',
+('fl-broward-probate-api','court_portal','probate_docket','Broward County Clerk - Commercial Probate Case API','Broward County Clerk of Courts, 17th Judicial Circuit','FL','Broward','ET','api.browardclerk.org',
  'https://www.browardclerk.org/Web2/Services/AboutAPI','https://api.browardclerk.org/api/search_cases_filed.json','broward-probate-commercial-api',
  'agreement_required','broward_clerk_api','https://www.browardclerk.org/Web2/Services/AboutAPI','GET',
  '{"court_type_code":"PR","case_type_code":"All","filing_search":"search_cases_filed.json","disposition_search":"search_disposition.json","page_size":200,"max_date_range_days":31,"incremental_created_date":true,"refresh_dispositions":true}'::jsonb,
@@ -38,7 +38,7 @@ INSERT INTO public.data_sources
  authorization_status,adapter_key,search_url,request_method,query_parameters,access_terms_status,permission_basis,
  published_rate_limit,internal_min_interval_ms,max_requests_per_run,source_coverage,research_checked_at,research_notes,source_metadata)
 VALUES
-('fl-miami-dade-probate-bulk','county_site','probate_docket','Miami-Dade Clerk - Monthly Probate Case and Party Extract','Miami-Dade Clerk of the Court and Comptroller','FL','Miami-Dade','miamidadeclerk.com',
+('fl-miami-dade-probate-bulk','county_site','probate_docket','Miami-Dade Clerk - Monthly Probate Case and Party Extract','Miami-Dade Clerk of the Court and Comptroller','FL','Miami-Dade','ET','miamidadeclerk.com',
  'https://www.miami-dadeclerk.com/library/FTP_File_Layouts/FTP_Layout_Family.pdf',NULL,'miami-dade-monthly-probate-extract',
  'agreement_required','miami_dade_probate_bulk','https://www.miamidadeclerk.gov/clerk/commercial-data-services.page','SUBSCRIPTION',
  '{"file":"PRMOESTCCYYMM.txt","cadence":"monthly","contents":"all parties for all probate cases filed the previous month","fields":["case number","filing date","case type description","party type","party full name","date of death","party street/city/state/zip","attorney fields"],"format":"ASCII caret-delimited variable-length records"}'::jsonb,
