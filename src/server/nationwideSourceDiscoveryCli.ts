@@ -8,7 +8,7 @@ async function main(){
   await applyNationwideSourceSchema();
   const args=process.argv.slice(2);
   if(args.includes('--seed-sources')){
-    const registry=await queryPg(`SELECT id,jurisdiction_state,jurisdiction_county,source_kind,authorization_status,access_terms_status,adapter_key FROM public.data_sources WHERE id LIKE 'ok-%' ORDER BY id`);
+    const registry=await queryPg(`SELECT id,jurisdiction_state,jurisdiction_county,source_kind,authorization_status,access_terms_status,adapter_key FROM public.data_sources WHERE research_checked_at IS NOT NULL ORDER BY jurisdiction_state,id`);
     if(!registry) throw new Error('Could not read the fixed source registry.');
     console.log(JSON.stringify({event:'fixed_source_registry_ready',sources:registry.rows.length,registry:registry.rows}));
     return;
@@ -25,6 +25,7 @@ async function main(){
       AND ($2='ALL' OR jurisdiction_timezone=$2 OR ($2='ET' AND jurisdiction_timezone IS NULL))
     ORDER BY last_success_at NULLS FIRST, discovered_at ASC LIMIT $1`,[max,tz]);
   if(!sources) throw new Error('Database query did not return source registry rows.');
+  if(sources.rows.length===0) throw new Error('No fixed source has an enabled collector. Source permissions, provider agreements and source-specific adapters must be completed before acquisition can run.');
   const results=[];
   for(const row of sources.rows){
     try{
