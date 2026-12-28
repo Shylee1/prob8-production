@@ -25,7 +25,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - run: npm ci
+      - run: npm install --no-audit --no-fund
       - name: Validate production database
         run: test -n "$DATABASE_URL" || { echo "DATABASE_URL secret is missing"; exit 1; }
       - name: Discover newly published public datasets across all jurisdictions
