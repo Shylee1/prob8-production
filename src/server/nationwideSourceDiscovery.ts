@@ -227,6 +227,22 @@ async function persistAssessorMatch(source:any, record:any, externalId:string):P
     ) AND ($8='' OR lower(county_name)=lower($8))`,
     [source.id,externalId,JSON.stringify({sourceId:source.id,externalId,record}),explicitTransfer,state,apn,address,county]);
 }
+export function buildSocrataPageUrl(apiUrl:string,offset:number,mode:'initial'|'incremental',lastSuccessAt?:string|null):string {
+  const url=new URL(apiUrl);
+  url.searchParams.set('$limit',String(PAGE_SIZE));
+  url.searchParams.set('$offset',String(offset));
+  // Socrata exposes :updated_at on datasets. A five-minute overlap protects
+  // against timestamp precision and delayed indexing; writes are idempotent.
+  if(mode==='incremental' && lastSuccessAt){
+    const watermark=Date.parse(lastSuccessAt);
+    if(Number.isFinite(watermark)){
+      const since=new Date(Math.max(0,watermark-5*60_000)).toISOString();
+      url.searchParams.set('$where',`:updated_at >= '${since}'`);
+      url.searchParams.set('$order',':updated_at ASC');
+    }
+  }
+  return url.toString();
+}
 function socrataRecordId(row:any,index:number): string {
   const id = row?.id ?? row?.sid ?? row?.parcel_id ?? row?.apn ?? row?.parcel_number ?? row?.case_number;
   return id == null ? `row-${index}-${digest(row).slice(0,16)}` : String(id);
@@ -245,10 +261,8 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
   let offset=mode==='initial'?Math.max(0,Number(source.last_cursor||0)):0,pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
   try {
     while(pages<2000){
-      const url=new URL(String(source.api_url));
-      url.searchParams.set('$limit',String(PAGE_SIZE));url.searchParams.set('$offset',String(offset));
-      
-      const rows=await getJson(url.toString());
+      const pageUrl=buildSocrataPageUrl(String(source.api_url),offset,mode,source.last_success_at ? String(source.last_success_at) : null);
+      const rows=await getJson(pageUrl);
       if(!Array.isArray(rows)) throw new Error('Socrata returned a non-array page.');
       pages++;received+=rows.length;
       for(let i=0;i<rows.length;i++){
@@ -271,8 +285,10 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
       if(pages>=2000) throw new Error("Socrata source exceeded the 1,000,000-row safety ceiling; checkpointed continuation is required.");
     }
     await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
-    await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
-    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
+    // Incremental mode is a :updated_at delta, not a full snapshot. Never mark
+    // untouched observations stale from a delta window; deletions require a
+    // separately authorized full-snapshot reconciliation.
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),last_modified_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
     return {pages,received,inserted,updated,unchanged,rejected};
   } catch(error) {
     const message=error instanceof Error?error.message:String(error);
