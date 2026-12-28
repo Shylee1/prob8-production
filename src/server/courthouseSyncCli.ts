@@ -7,6 +7,8 @@ import {
 } from '../utils/courthouseSync.ts';
 import { Prob8PersistenceStore } from './persistenceStore.ts';
 import { isPostgresConfigured } from './postgresPool.ts';
+import { canAutomateSource, type CourtSourceId } from './sourceAccessPolicy.ts';
+import { runAuthorizedProbateFeed } from './authorizedProbateFeed.ts';
 import {
   AUTO_SKIP_TRACE_ON_INGESTION,
   buildBaselineCountyPortalRegistry,
@@ -37,6 +39,7 @@ async function main() {
   const args = process.argv.slice(2);
   const dryRun = args.includes('--dry-run');
   const force = args.includes('--force');
+  const initial = args.includes('--initial');
 
   const rawTz = (parseArg(args, '--tz=') || 'ALL').toUpperCase();
   const tz: TzArg = ['ET', 'CT', 'MT', 'PT'].includes(rawTz) ? (rawTz as TzArg) : 'ALL';
@@ -69,7 +72,7 @@ async function main() {
   }
 
   // Dormant fast-exit (<2s, $0 compute) while awaiting Paid Subscriber #1
-  if (dormancy.paused && !force) {
+  if (dormancy.paused && !force && !initial) {
     console.log(
       JSON.stringify({
         event: 'courthouse_sync_skipped_dormant',
@@ -88,7 +91,15 @@ async function main() {
   const tzSpec = US_SYNC_TIMEZONES.find((z) => z.id === tz);
   const existingPortals = await store.getCountyPortals();
   const baselinePortals = existingPortals.length > 0 ? existingPortals : buildBaselineCountyPortalRegistry();
-  const targetPortals = tz === 'ALL' ? baselinePortals : baselinePortals.filter((p) => p.timezone === tz);
+  const zonePortals = tz === 'ALL' ? baselinePortals : baselinePortals.filter((p) => p.timezone === tz);
+  // Re-evaluate policy at execution time; persisted crawlEnabled flags cannot override it.
+  const targetPortals = zonePortals.filter((portal) =>
+    portal.crawlEnabled && canAutomateSource(portal.adapterType as CourtSourceId, {
+      approved: false,
+      robotsAllowed: false,
+    }).allowed
+  );
+  const authorizationBlockedPortals = zonePortals.length - targetPortals.length;
 
   // Compute human-jittered per-domain pacing plan for this timezone batch
   const pacingSamples = targetPortals.slice(0, 5).map((portal) => ({
@@ -104,7 +115,9 @@ async function main() {
         tz,
         slot,
         countiesPlanned: tzSpec ? tzSpec.countyCount : TOTAL_US_COUNTIES,
-        portalsInZone: targetPortals.length,
+        portalsInZone: zonePortals.length,
+        portalsAuthorized: targetPortals.length,
+        portalsBlockedAuthorization: authorizationBlockedPortals,
         jitterWindowMinutes: jitterMinutes,
         courthouseSyncPaused: dormancy.paused,
         activePaidCount,
@@ -124,33 +137,40 @@ async function main() {
     await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, 2500)));
   }
 
+  if (!process.env.PROBATE_DATA_API_URL?.trim()) {
+    console.log(JSON.stringify({
+      event: 'courthouse_sync_feed_not_configured',
+      mode: initial ? 'initial' : 'incremental',
+      message: 'Set PROBATE_DATA_API_URL and verify provider bulk/commercial rights before enabling ingestion.',
+      portalsTargeted: targetPortals.length,
+      elapsedMs: Date.now() - startedAt,
+    }));
+    return;
+  }
+
+  const result = await runAuthorizedProbateFeed(store, initial ? 'initial' : 'incremental');
   const runRecord = executeCourthouseSyncCycle(store.syncStateInstance, slot, {
     timezone: tz,
-    sourceMode: 'no_ingestion',
-    liveAdded: 0,
+    sourceMode: 'live_courthouse_feed',
+    liveAdded: result.recordsUpserted,
     liveUpdated: 0,
     livePurgedCases: [],
   });
   await store.persistSyncState(runRecord);
 
-  console.log(
-    JSON.stringify({
-      event: 'courthouse_sync_no_ingestion',
-      runId: runRecord.runId,
-      tz,
-      slot,
-      countiesScanned: 0,
-      countiesPlanned: tzSpec ? tzSpec.countyCount : TOTAL_US_COUNTIES,
-      recordsAdded: runRecord.newFilingsIngested,
-      recordsUpdated: runRecord.existingPropertiesUpdated,
-      ingestionStatus: 'no_source_adapter_executed',
-      portalsTargeted: targetPortals.length,
-      courthouseSyncPaused: store.syncStateInstance.courthouseSyncPaused,
-      activePaidCount,
-      autoSkipTraceOnIngestion: AUTO_SKIP_TRACE_ON_INGESTION,
-      elapsedMs: Date.now() - startedAt,
-    })
-  );
+  console.log(JSON.stringify({
+    event: 'courthouse_sync_ingestion_complete',
+    runId: runRecord.runId,
+    mode: result.mode,
+    tz,
+    slot,
+    pagesFetched: result.pagesFetched,
+    recordsReceived: result.recordsReceived,
+    recordsUpserted: result.recordsUpserted,
+    duplicateRecords: result.duplicateRecords,
+    source: result.source,
+    elapsedMs: Date.now() - startedAt,
+  }));
 }
 
 main().catch((err) => {

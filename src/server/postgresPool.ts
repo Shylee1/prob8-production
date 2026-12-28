@@ -26,6 +26,7 @@ export function parsePgPoolConfig(connectionString: string) {
     !connectionString.includes('sslmode=require');
   const isPgBouncer =
     connectionString.includes(':6543') ||
+    /pooler\.supabase\.com/i.test(connectionString) ||
     /pgbouncer=true/i.test(connectionString) ||
     Boolean(process.env.VERCEL);
 
@@ -36,7 +37,7 @@ export function parsePgPoolConfig(connectionString: string) {
     max: process.env.VERCEL ? 3 : isPgBouncer ? 6 : 10,
     idleTimeoutMillis: 20_000,
     connectionTimeoutMillis: 5_000,
-    allowExitOnIdle: Boolean(process.env.VERCEL),
+    allowExitOnIdle: Boolean(process.env.VERCEL) || isPgBouncer,
     statement_timeout: 25_000,
     query_timeout: 25_000,
   };

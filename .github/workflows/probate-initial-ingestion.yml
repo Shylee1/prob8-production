@@ -1,0 +1,39 @@
+name: Prob8 Initial Nationwide Public Records Acquisition
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_public_source_collection:
+        description: "Confirm initial ingestion only from researched sources with documented permission and enabled adapters"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prob8-initial-nationwide-ingestion
+  cancel-in-progress: false
+
+jobs:
+  acquire:
+    if: inputs.confirm_public_source_collection == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      DATABASE_URL: ${{ secrets.SUPABASE_DB_URL || secrets.DATABASE_URL }}
+      NODE_ENV: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm install --no-audit --no-fund
+      - name: Validate production database
+        run: test -n "$DATABASE_URL" || { echo "DATABASE_URL secret is missing"; exit 1; }
+      - name: Load fixed, pre-researched official court and property sources
+        run: npm run seed:sources
+      - name: Ingest only fixed sources with an enabled, authorized adapter
+        run: npm run ingest:initial

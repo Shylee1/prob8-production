@@ -1,0 +1,144 @@
+# Prob8 Fixed Court-Source Registry & Direct Supabase Ingestion
+
+Prob8 does not depend on a commercial nationwide feed. Court and property sources are researched in advance, registered as fixed endpoints, and called directly by source-specific workers. Scheduled collection does not perform general internet searches or dynamically discover new providers.
+
+## Execution architecture
+
+`GitHub Actions -> Node.js source workers -> Supabase PostgreSQL`
+
+- GitHub Actions runs the initial and recurring collection workers.
+- Workers connect directly to Supabase Postgres using `SUPABASE_DB_URL` (or the compatible `DATABASE_URL` secret). For GitHub-hosted runners, use the Supabase **Session Pooler** connection string from the Dashboard Connect panel unless the project has IPv4 direct connectivity; standard GitHub-hosted runners are IPv4-only.
+- Workers write source observations, probate case events, property candidates, ingestion runs and reconciliation results directly into Supabase.
+- Vercel is not in the ingestion data path. No ingestion payload is committed into Git history; Supabase is the system of record.
+- GitHub Actions has plan- and repository-visibility-dependent minute/concurrency limits; it is not unlimited compute.
+
+## Fixed-source policy
+
+The source registry is populated by version-controlled migrations, not a live web search. Each source record includes official portal/search URLs, owner, jurisdiction, adapter key, request method, query fields, access terms, permission evidence, published request limits, conservative internal pacing, coverage, research date and operational status.
+
+A source is not automatically collected just because it is publicly viewable. It is enabled only when its unattended retrieval method is documented and permitted. We do not invent provider limits. If no numeric rate limit is published, the registry records that fact and uses a conservative internal interval pending confirmation. HTTP 401/403/429/503, CAPTCHA or other access challenges pause the source; workers do not rotate IPs, spoof identities or bypass challenges.
+
+## Researched sources currently registered
+
+### Oklahoma
+
+**Oklahoma State Courts Network (OSCN)**
+- Search: https://www.oscn.net/dockets/Search.aspx
+- Official landing page: https://www.oscn.net/dockets/Default.aspx
+- Official AOC fees/reproduction notice: https://www.oscn.net/applications/oscn/DeliverDocument.asp?CiteID=464837
+- Official search controls: county/court, case number, party name, case type, filing date range and closed date range.
+- Probate case codes verified in the Oklahoma court-clerk handbook: `PB`, `PMI`, `PT`, `PC`, `PG`, `WIL`.
+- **Bulk status: prohibited.** The AOC notice expressly states bulk distribution of electronic case information is not allowed, citing *In the Matter of Public Access to Electronic Case Information*, 2009 OK 78. Public lookup does not grant bulk-collection permission. The portal may also issue human-verification challenges. The worker must not conduct unattended bulk searches.
+
+**On Demand Court Records (ODCR / KellPro)**
+- Search: https://odcr.com/
+- Terms: https://odcr.com/terms
+- Pricing: https://odcr.com/pricing
+- Court update status: https://webserver3.odcr.com/status
+- Public search fields include court, party, party type, case type, case number and filing date range.
+- **Automation status: API only, person-centric.** Terms prohibit automated access except through the API. ODCR's official FAQ says its API is person-centric and that bulk distribution of large quantities is not available. Request the provider API contract for individual case refreshes; it is not a bulk new-case discovery source.
+
+**Oklahoma County Clerk - Registrar of Deeds**
+- Official page: https://www.oklahomacounty.org/elected-offices/county-clerk/records
+- Confirms public online access to real-estate and UCC filings through the Clerk's linked OKCC.ONLINE service.
+- The Clerk warns records can lag actual recording and certain document types are unavailable online.
+- **Automation status: pending review.** No unattended query permission, form contract or numeric limit was found on the official page.
+
+**Tulsa County Assessor**
+- Official site: https://assessor.tulsacounty.org/
+- Records reproduction policy (revised September 26, 2025): https://assessor.tulsacounty.org/documents/info/RecordsReproductionPolicy/ReproductionPolicy.pdf
+- Assessment/ownership exports and parcel GIS data can be requested in structured formats. Commercial custom extraction is $50/hour with a one-hour minimum. The assessor is not the legal repository of ownership records; the County Clerk is.
+- **Automation status: records request / paid custom export**, not an unattended public API.
+
+### Indiana
+
+**Indiana Odyssey Public Access (MyCase)**
+- Search: https://public.courts.in.gov/mycase/
+- Official Terms: https://www.in.gov/courts/policies/tou-mycase/
+- Official terms expressly prohibit spiders, robots, intelligent agents, automated extraction/navigation and aggregation beyond ordinary single use. The public portal is not intended for commercial use; bulk access is a separate program.
+- **Automation status: prohibited on the public UI.** Do not attempt to automate MyCase. The separate bulk-data program must be evaluated independently.
+
+### Wisconsin
+
+**Wisconsin Circuit Court Access (WCCA / CCAP)**
+- Public search: https://wcca.wicourts.gov/case.html
+- Official REST agreement: https://www.wicourts.gov/courts/resources/docs/RESTagreementnonstateagency.pdf
+- The agreement confirms WCCA records include data entered by clerks or Registers in Probate in each county. REST downloads require a signed subscription. The non-state-agency agreement lists an annual fee of $6,250, requires subscriber website disclosure, and requires downstream records to be updated within seven days after each download.
+- **Automation status: signed subscription required.** Public numeric request-per-minute quota was not found; obtain current technical limits from CCAP. Data excludes sealed/confidential records and may not include pre-CCAP historical cases.
+
+### Nebraska
+
+**Nebraska JUSTICE court case information**
+- Official service: https://supremecourt.nebraska.gov/e-services/case-information-eservices
+- 2026 State Records Board schedule: https://staterecordsboard.nebraska.gov/sites/default/files/doc/NSRB%20Meeting%2001.08.2026%20Complete.pdf
+- The 2026 schedule lists a bulk subscriber tier up to 20,000 records/month for $1,000/month, an incremental Court Record Index for $1,200/month, and a nightly full-system copy for $2,000/month.
+- **Automation status: paid bulk subscription required.** Confirm current agreement, file schema, probate case-type coverage, sealed-case handling and commercial redistribution terms before enabling.
+
+### Florida
+
+**Miami-Dade Clerk Commercial Data Services**
+- Official page: https://www.miamidadeclerk.gov/clerk/commercial-data-services.page
+- Developer/API docs: https://www2.miamidadeclerk.gov/Developers/content/downloads/API-Docs-JSON.pdf
+- Developer portal: https://www2.miamidadeclerk.gov/Developers/
+- Official Records API: `GET api/OfficialRecords?parameter1={parameter1}&parameter2={parameter2}&authKey={authKey}&returnType=json`; lookup keys are CFN year + sequence, book + page, or folio.
+- Bulk-file API: `GET api/FtpApi/DownloadDirectory?folderName={folderName}&authKey={authKey}&returnType=json`.
+- API requires an approved account, authentication key, notarized AOSC-15-18 form and prepaid units. Published charges: $0.20/API unit, $110/month per bulk folder, $420/month for official-record images. Files remain available for 30 days. The Clerk's agreement assigns a maximum requests-per-minute limit to each approved account; the numeric limit is not publicly displayed.
+- **Automation status: approved commercial account required.** This is a confirmed deed/official-record reconciliation source, not a verified probate-docket discovery feed.
+
+### Additional confirmed probate bulk programs
+
+**Minnesota Judicial Branch**
+- Bulk-data page: https://mncourts.gov/help-topics/court-statistics/bulk-data
+- Probate is an explicitly offered **Formal and Informal Probate** extract, delivered weekly on Mondays, limited to public information, under a signed data-use agreement.
+- Published fee schedule (May 2025): $500 initial + $40/month. The State delivers a complete pipe-delimited TXT snapshot weekly via a secure method such as SFTP; each new snapshot replaces the previous full file, and the agreement requires destruction of the prior downloaded copy after installation. The extract removes cases that become non-public or are destroyed, so this source needs a replace-snapshot retention adapter rather than historical raw-payload retention.
+- This is a direct statewide probate data source, subject to the current extract mapping and signed subscriber agreement.
+
+**North Dakota Court System**
+- Bulk-data agreement: https://www.ndcourts.gov/Media/Default/court-administration/information-technology/bulk-data/Bulk%20Data%20-%20Information.pdf
+- Annual license: $4,200. The subscriber must download each updated version within 48 hours and remove records later identified as sealed/restricted.
+- Confirm probate data fields and file delivery with the Court Administrator before activation.
+
+**Arkansas Administrative Office of the Courts**
+- Data request page: https://arcourts.gov/administration/orjs/data-requests
+- The AOC expressly accepts company requests for compiled civil, probate and domestic case data. Required documents include the compilation request, compiled-records license agreement and performance bond.
+- This is a formal data-compilation program, not an anonymous API. Request probate-only scope, delivery cadence, schema and fees.
+
+**Indiana Office of Court Services - approved bulk data**
+- Bulk program: https://www.in.gov/courts/iocs/statistics/bulk-data/
+- MyCase's public UI prohibits automation, but the separate approved bulk-data program permits distribution after application approval and signed user agreement.
+- Messaging updates are approximately every 15 minutes. Published pricing: $0.10 per open/new case by file drop, $0.15 by messaging, $0.01 per closed case; previously provided updates are free.
+- This is the permitted path to evaluate instead of scraping MyCase.
+
+**Polk County, Florida Clerk**
+- Bulk subscriber portal: https://pro.polkcountyclerk.net/PRR/Home/BulkDataSubscriber
+- Explicitly offers daily weekday Probate court data in ASCII comma-delimited files over secure FTP.
+- Published fee: $75/month for daily subscription per court division; historical files $100/year per division. Notarized subscription and bulk-access agreements plus escrow are required.
+- This is a particularly direct county-level probate feed.
+
+**Washington State Administrative Office of the Courts**
+- Data dissemination page: https://www.courts.wa.gov/appellate_trial_courts/aocwho/?fa=atc_aocwho.display&fileID=msd&section=DataDissemination
+- Official Probate Filing Index contains the prior week's probate filings, delivered weekly, for $1,200/year.
+- The AOC lists courts currently missing from the index during system reconfiguration; obtain the current missing-court list and index layout before activation.
+
+## Important distinction: public search versus bulk acquisition
+
+A portal may let a person search an individual case while explicitly prohibiting automated collection, commercial reuse, or bulk distribution. Those are different permissions. The source registry records those differences rather than treating every public search page as an ingestion API.
+
+## Worker and schedule
+
+- `npm run seed:sources`: apply the fixed source registry migrations and report researched sources; does not search the internet.
+- `npm run ingest:initial`: initial acquisition from sources with enabled, authorized adapters.
+- `npm run sync:nationwide -- --tz=ET|CT|MT|PT|ALL`: recurring incremental acquisition from enabled fixed sources.
+- `.github/workflows/probate-source-discovery.yml`: weekly fixed-registry refresh (migration only).
+- `.github/workflows/probate-initial-ingestion.yml`: manually dispatched initial acquisition, four-hour maximum.
+- `.github/workflows/courthouse-sync.yml`: twice-daily timezone-staggered incremental acquisition.
+
+The workers use `SUPABASE_DB_URL` (or `DATABASE_URL`) from GitHub Actions secrets and write directly to Supabase Postgres. They do not call Vercel to perform ingestion and do not commit acquired records into the Git repository.
+
+## Data model and reconciliation
+
+Raw observations retain source ID, external record ID, original payload, payload hash, first/last-seen timestamps and current-source status. Probate cases are normalized into case events. Where records expose parcel/APN or situs address, the system cross-matches property candidates with assessor and recorder observations. An explicit deed/sale/transfer record can change property availability; a closed probate case by itself cannot. A missing record is marked non-current only after a successful complete source scan, never after a partial/failed run.
+
+## Nationwide coverage status
+
+The nationwide source inventory is a research deliverable, not something to infer from state landing-page links. Each state must be researched for its actual statewide case portal or county-by-county clerk portals, probate case codes, published access rules, search controls, coverage gaps and property-record systems. The source registry must contain those exact endpoints before claiming that a state is connected. The official state-court directory is a starting point for research, not a runtime source: https://www.dcbar.org/for-lawyers/external-resources/legal-links/courts-state-links.

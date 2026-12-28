@@ -35,6 +35,8 @@ describe('probateAdapters & dormant auto-wake (§4.1)', () => {
     for (const portal of portals) {
       assert.ok(portal.adapterType in PROBATE_ADAPTER_REGISTRY);
       assert.match(portal.probateSearchUrl, /^https:\/\//);
+      assert.equal(portal.crawlEnabled, false, `${portal.stateCode} must remain disabled until source authorization is verified`);
+      assert.equal(portal.lastStatus, 'authorization_required');
     }
 
     assert.equal(getAdapterForState('OK').adapterType, 'oscn');

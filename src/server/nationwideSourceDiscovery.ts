@@ -1,0 +1,354 @@
+import { createHash } from 'node:crypto';
+import { queryPg, isPostgresConfigured } from './postgresPool.ts';
+import { US_STATES } from '../utils/usStates.ts';
+import { isSafeExternalWebhookUrl } from '../utils/webhookSecurity.ts';
+
+type Provider = 'arcgis_hub' | 'socrata';
+type SourceKind = 'probate_docket' | 'estate_notice' | 'assessor_parcel' | 'recorder_deed' | 'tax_roll' | 'gis' | 'unknown';
+type Authorization = 'approved_open_license' | 'agreement_required' | 'prohibited' | 'pending_review';
+interface Candidate {
+  jurisdictionState?: string | null; jurisdictionCounty?: string | null; jurisdictionTimezone?: string | null;
+  provider: Provider; sourceKind: SourceKind; title: string; publisher: string;
+  domain: string; datasetUrl: string; apiUrl: string; externalId: string;
+  licenseName: string; licenseUrl: string; termsUrl: string; attribution: string;
+  discoveryQuery: string; metadata: Record<string, unknown>;
+}
+export interface DiscoveryResult { queries: number; candidates: number; insertedOrUpdated: number; byKind: Record<string, number>; }
+export interface CollectionResult { pages: number; received: number; inserted: number; updated: number; unchanged: number; rejected: number; }
+const UA = 'Prob8 Public Records Research/1.0 (+https://prob8.app/data-methodology)';
+const TIMEOUT = 25_000;
+const PAGE_SIZE = 500;
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+function retryAfterMs(value:string|null):number|null{
+  if(!value)return null;
+  const seconds=Number(value.trim());
+  if(Number.isFinite(seconds)&&seconds>=0)return Math.ceil(seconds*1000);
+  const date=Date.parse(value);
+  return Number.isFinite(date)?Math.max(0,date-Date.now()):null;
+}
+const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+
+function classify(text: string): SourceKind {
+  const s = text.toLowerCase();
+  if (/probate|surrogate|estate docket|orphan.?s court/.test(s)) return 'probate_docket';
+  if (/notice to creditors|estate notice|decedent|personal representative/.test(s)) return 'estate_notice';
+  if (/assessor|parcel|property appraisal|property assessment/.test(s)) return 'assessor_parcel';
+  if (/recorder|register of deeds|deed index|land records/.test(s)) return 'recorder_deed';
+  if (/tax roll|property tax/.test(s)) return 'tax_roll';
+  if (/gis|geospatial|feature service/.test(s)) return 'gis';
+  return 'unknown';
+}
+function openLicense(name: string, url: string): boolean {
+  const value = `${name} ${url}`.toLowerCase();
+  const restricted = /non.?commercial|no.?derivatives|\bcc.?by.?nc\b|\bcc.?by.?nd\b|by-nc|by-nd/.test(value);
+  return !restricted && /creative commons.*attribution|\bcc0\b|\bcc by(?:-sa)?\b|creativecommons.org\/licenses\/(by|by-sa|zero)|public domain|open government licence|opendatacommons.org\/licenses\/(odbl|pddl)/.test(value);
+}
+function safeHttpUrl(value: unknown): string {
+  if (typeof value !== 'string' || !/^https:\/\//i.test(value)) return '';
+  try { const u = new URL(value); return u.protocol === 'https:' && isSafeExternalWebhookUrl(u.toString()).safe ? u.toString() : ''; } catch { return ''; }
+}
+function arcgisCandidate(item: any, query: string): Candidate | null {
+  if (item.access !== 'public' || !/Feature Service/i.test(String(item.type || ''))) return null;
+  const datasetUrl = safeHttpUrl(item.url);
+  if (!datasetUrl) return null;
+  const text = [item.title, item.description, item.tags?.join(' '), item.type].filter(Boolean).join(' ');
+  const sourceKind = classify(text);
+  if (sourceKind === 'unknown') return null;
+  const licenseName = String(item.licenseInfo || '');
+  const licenseUrl = safeHttpUrl(item.licenseUrl || '');
+  const domain = new URL(datasetUrl).hostname.toLowerCase();
+  return { provider:'arcgis_hub', sourceKind, title:String(item.title || 'Untitled dataset'),
+    publisher:String(item.owner || item.accessInformation || 'Unknown publisher'), domain, datasetUrl,
+    apiUrl:datasetUrl, externalId:String(item.id || datasetUrl), licenseName, licenseUrl,
+    termsUrl:safeHttpUrl(item.termsOfUse || ''), attribution:String(item.accessInformation || ''),
+    discoveryQuery:query, metadata:item };
+}
+function socrataCandidate(item: any, query: string): Candidate | null {
+  const resource = item.resource || {};
+  const domain = String(item.metadata?.domain || item.link?.split('/')[2] || '').toLowerCase();
+  const id = String(resource.id || '');
+  if (!domain || !/^[a-z0-9.-]+$/i.test(domain) || !/^[a-z0-9]{4}-[a-z0-9]{4}$/i.test(id)) return null;
+  const sourceKind = classify([resource.name, resource.description, resource.type].filter(Boolean).join(' '));
+  if (sourceKind === 'unknown') return null;
+  const licenseName = String(item.metadata?.license?.name || resource.license || '');
+  const licenseUrl = safeHttpUrl(item.metadata?.license?.termsLink || resource.license_url || '');
+  const datasetUrl = `https://${domain}/d/${id}`;
+  return { provider:'socrata', sourceKind, title:String(resource.name || 'Untitled dataset'),
+    publisher:String(item.metadata?.owner?.display_name || item.metadata?.owner?.name || 'Unknown publisher'),
+    domain, datasetUrl, apiUrl:`https://${domain}/resource/${id}.json`, externalId:id,
+    licenseName, licenseUrl, termsUrl:safeHttpUrl(item.metadata?.termsOfService || ''),
+    attribution:String(item.metadata?.attribution || ''), discoveryQuery:query, metadata:item };
+}
+async function getJson(url: string): Promise<any> {
+  const safe = safeHttpUrl(url);
+  if(!safe) throw new Error('Blocked unsafe or non-HTTPS source URL.');
+  const response = await fetch(safe, { headers:{Accept:'application/json','User-Agent':UA}, signal:AbortSignal.timeout(TIMEOUT), redirect:'error' });
+  if ([401,403,429,503].includes(response.status)) throw new Error(`SOURCE_PAUSE:${response.status}:${response.headers.get('retry-after')||''}:source ${new URL(url).hostname}`);
+  if (!response.ok) throw new Error(`Source returned HTTP ${response.status}`);
+  const contentType=response.headers.get('content-type')||'';
+  if(!contentType.toLowerCase().includes('json')){
+    const body=(await response.text()).slice(0,2000).toLowerCase();
+    if(/captcha|cloudflare|verify you are human|access denied|unusual traffic/.test(body)) throw new Error('Access challenge detected; source paused without attempting a bypass.');
+    throw new Error('Source returned a non-JSON response; collector stopped.');
+  }
+  const payload=await response.json();
+  if(payload?.error) throw new Error(`Source API error: ${String(payload.error.message||payload.error.code||'unknown')}`);
+  return payload;
+}
+async function discoverArcgis(query: string): Promise<Candidate[]> {
+  const url = new URL('https://www.arcgis.com/sharing/rest/search');
+  url.searchParams.set('q', `(${query}) AND type:"Feature Service"`); url.searchParams.set('f','json'); url.searchParams.set('num','100');
+  const json = await getJson(url.toString());
+  return (json.results || []).map((x:any)=>arcgisCandidate(x,query)).filter(Boolean) as Candidate[];
+}
+async function discoverSocrata(query: string): Promise<Candidate[]> {
+  const url = new URL('https://api.us.socrata.com/api/catalog/v1');
+  url.searchParams.set('q',query); url.searchParams.set('limit','100'); url.searchParams.set('only','dataset');
+  const json = await getJson(url.toString());
+  return (json.results || []).map((x:any)=>socrataCandidate(x,query)).filter(Boolean) as Candidate[];
+}
+function jurisdiction(title: string, publisher: string, query = ''): {state:string|null; county:string|null} {
+  const text = `${title} ${publisher} ${query}`;
+  const states: Record<string,string> = {Alabama:'AL',Alaska:'AK',Arizona:'AZ',Arkansas:'AR',California:'CA',Colorado:'CO',Connecticut:'CT',Delaware:'DE',Florida:'FL',Georgia:'GA',Hawaii:'HI',Idaho:'ID',Illinois:'IL',Indiana:'IN',Iowa:'IA',Kansas:'KS',Kentucky:'KY',Louisiana:'LA',Maine:'ME',Maryland:'MD',Massachusetts:'MA',Michigan:'MI',Minnesota:'MN',Mississippi:'MS',Missouri:'MO',Montana:'MT',Nebraska:'NE',Nevada:'NV', 'New Hampshire':'NH','New Jersey':'NJ','New Mexico':'NM','New York':'NY','North Carolina':'NC','North Dakota':'ND',Ohio:'OH',Oklahoma:'OK',Oregon:'OR',Pennsylvania:'PA','Rhode Island':'RI','South Carolina':'SC','South Dakota':'SD',Tennessee:'TN',Texas:'TX',Utah:'UT',Vermont:'VT',Virginia:'VA',Washington:'WA','West Virginia':'WV',Wisconsin:'WI',Wyoming:'WY'};
+  for (const [name,code] of Object.entries(states)) if (new RegExp(`\\b${name}\\b`,'i').test(text)) return {state:code,county:null};
+  return {state:null,county:null};
+}
+export async function discoverNationwideSources(): Promise<DiscoveryResult> {
+  if (!isPostgresConfigured()) throw new Error('DATABASE_URL is required for durable nationwide source discovery.');
+  const queryGroups = [
+    'probate court estate docket',
+    'notice to creditors estate probate',
+    'county assessor parcel property tax',
+    'county recorder deeds land records',
+    'property parcel GIS tax roll',
+  ];
+  const found = new Map<string,Candidate>();
+  let queryCount = 0;
+  for (const state of US_STATES) {
+    for (const group of queryGroups) {
+      const q = `${group} ${state.name}`;
+      for (const provider of ['arcgis_hub','socrata'] as const) {
+        const items = provider === 'arcgis_hub' ? await discoverArcgis(q) : await discoverSocrata(q);
+        for (const item of items) {
+          const j = jurisdiction(item.title,item.publisher);
+          if (j.state && j.state !== state.code) continue;
+          found.set(`${item.provider}:${item.domain}:${item.externalId}`,item);
+        }
+        queryCount++;
+        await wait(1200);
+      }
+    }
+  }
+  const byKind: Record<string,number> = {};
+  let insertedOrUpdated = 0;
+  for (const item of found.values()) {
+    const j = jurisdiction(item.title,item.publisher);
+    const stateMeta = US_STATES.find(st => st.code === j.state);
+    const countyMatch = (String(item.title) + ' ' + String(item.publisher)).match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+County\b/i);
+
+    const county = countyMatch?.[1] || null;
+    const authorization: Authorization = openLicense(item.licenseName,item.licenseUrl) ? 'approved_open_license' : 'pending_review';
+    const id = `${item.provider}:${item.domain}:${item.externalId}`;
+    await queryPg(`INSERT INTO public.data_sources
+      (id,provider,source_kind,title,publisher,jurisdiction_state,jurisdiction_county,jurisdiction_timezone,domain,dataset_url,api_url,external_id,license_name,license_url,terms_url,attribution,authorization_status,discovery_query,source_metadata,last_checked_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,now())
+      ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title,publisher=EXCLUDED.publisher,
+      jurisdiction_state=COALESCE(EXCLUDED.jurisdiction_state,public.data_sources.jurisdiction_state),
+      jurisdiction_county=COALESCE(EXCLUDED.jurisdiction_county,public.data_sources.jurisdiction_county),
+      jurisdiction_timezone=COALESCE(EXCLUDED.jurisdiction_timezone,public.data_sources.jurisdiction_timezone),
+      license_name=EXCLUDED.license_name,license_url=EXCLUDED.license_url,terms_url=EXCLUDED.terms_url,
+      attribution=EXCLUDED.attribution,
+      authorization_status=CASE WHEN public.data_sources.paused_reason IS NOT NULL THEN public.data_sources.authorization_status ELSE EXCLUDED.authorization_status END,
+      source_metadata=EXCLUDED.source_metadata,last_checked_at=now()`,
+      [id,item.provider,item.sourceKind,item.title,item.publisher,j.state,county,stateMeta?.timezone || null,item.domain,item.datasetUrl,item.apiUrl,item.externalId,item.licenseName,item.licenseUrl,item.termsUrl,item.attribution,authorization,item.discoveryQuery,JSON.stringify(item.metadata)]);
+    insertedOrUpdated++; byKind[item.sourceKind]=(byKind[item.sourceKind]||0)+1;
+  }
+  return {queries:queryCount,candidates:found.size,insertedOrUpdated,byKind};
+}
+
+function fieldValue(row:any, pattern:RegExp): string {
+  if(!row||typeof row!=='object') return '';
+  const entry=Object.entries(row).find(([key,value])=>pattern.test(key.toLowerCase()) && value!==null && value!==undefined && String(value).trim()!=='');
+  return entry ? String(entry[1]).trim() : '';
+}
+async function persistProbateEvent(source:any, record:any, externalId:string):Promise<void>{
+  if(!['probate_docket','estate_notice'].includes(String(source.source_kind))) return;
+  const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
+  const county=fieldValue(record,/^(county|county_name|court_county|jurisdiction_county)$/)||String(source.jurisdiction_county||'');
+  const caseNumber=fieldValue(record,/(case|docket|estate).*(number|no|id)|^(caseno|docketno)$/);
+  if(!/^[A-Z]{2}$/.test(state)||!county||!caseNumber) return;
+  const decedent=fieldValue(record,/(decedent.*name|estate.*name|subject.*name|party.*name)/);
+  const address=fieldValue(record,/(property.*address|site.*address|situs.*address|street.*address|^address$)/);
+  const apn=fieldValue(record,/^(apn|parcel_id|parcel_number|parcel_no|parcel)$/);
+  const rawEventDate=fieldValue(record,/(filing|filed|event|record).*(date|at)?/);
+  const parsedEventDate=rawEventDate ? new Date(rawEventDate) : null;
+  const eventDate=parsedEventDate && !Number.isNaN(parsedEventDate.getTime()) ? parsedEventDate.toISOString().slice(0,10) : '';
+  const status=fieldValue(record,/(case|estate).*(status|disposition)/)||'unknown';
+  const sourceUrl=fieldValue(record,/(source|docket|record).*(url|link)|^url$/);
+  await queryPg(`INSERT INTO public.probate_case_events
+    (source_id,external_case_id,state_code,county_name,case_number,event_type,event_date,subject_name,property_address,parcel_apn,source_url,raw_payload)
+    VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,'')::date,$8,$9,$10,$11,$12::jsonb)
+    ON CONFLICT(source_id,external_case_id,event_type,event_date) DO UPDATE SET
+      subject_name=COALESCE(NULLIF(EXCLUDED.subject_name,''),public.probate_case_events.subject_name),
+      property_address=COALESCE(NULLIF(EXCLUDED.property_address,''),public.probate_case_events.property_address),
+      parcel_apn=COALESCE(NULLIF(EXCLUDED.parcel_apn,''),public.probate_case_events.parcel_apn),
+      raw_payload=EXCLUDED.raw_payload,observed_at=now()`,
+    [source.id,externalId,state,county,caseNumber,status,eventDate,decedent,address,apn,sourceUrl,JSON.stringify(record)]);
+  if(address||apn){
+    const candidateId=digest({state,county:county.toLowerCase(),caseNumber:caseNumber.toLowerCase()});
+    await queryPg(`INSERT INTO public.probate_property_candidates
+      (candidate_id,state_code,county_name,case_number,decedent_name,filing_date,property_address,parcel_apn,case_status,court_evidence,last_case_check_at)
+      VALUES($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,'')::date,NULLIF($7,''),NULLIF($8,''),$9,$10::jsonb,now())
+      ON CONFLICT(state_code,county_name,case_number) DO UPDATE SET
+        decedent_name=COALESCE(NULLIF(EXCLUDED.decedent_name,''),public.probate_property_candidates.decedent_name),
+        filing_date=COALESCE(EXCLUDED.filing_date,public.probate_property_candidates.filing_date),
+        property_address=COALESCE(NULLIF(EXCLUDED.property_address,''),public.probate_property_candidates.property_address),
+        parcel_apn=COALESCE(NULLIF(EXCLUDED.parcel_apn,''),public.probate_property_candidates.parcel_apn),
+        case_status=EXCLUDED.case_status,court_evidence=EXCLUDED.court_evidence,last_seen_at=now(),last_case_check_at=now()`,
+      [candidateId,state,county,caseNumber,decedent,eventDate,address,apn,status,JSON.stringify({sourceId:source.id,externalId,sourceUrl,record})]);
+  }
+}
+async function persistAssessorMatch(source:any, record:any, externalId:string):Promise<void>{
+  if(!['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind))) return;
+  const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
+  const county=fieldValue(record,/^(county|county_name|court_county)$/)||String(source.jurisdiction_county||'');
+  const apn=fieldValue(record,/^(apn|parcel_id|parcel_number|parcel_no|parcel)$/);
+  const address=fieldValue(record,/(situs_address|property_address|site_address|^address$)/);
+  if(!/^[A-Z]{2}$/.test(state)||!county||(!apn&&!address)) return;
+  const eventType=fieldValue(record,/(sale|deed|transfer|recording).*(status|type)|^(status|record_type|transaction_type)$/);
+  const explicitTransfer=/sale|deed|transfer|conveyance|sold/i.test(eventType);
+  await queryPg(`UPDATE public.probate_property_candidates SET
+      assessor_source_id=$1,assessor_record_id=$2,assessor_evidence=$3::jsonb,
+      property_availability=CASE WHEN $4 THEN 'unavailable' ELSE property_availability END,
+      last_property_check_at=now()
+    WHERE state_code=$5 AND (
+      ($6<>'' AND regexp_replace(upper(COALESCE(parcel_apn,'')),'[^A-Z0-9]','','g')=regexp_replace(upper($6),'[^A-Z0-9]','','g'))
+      OR ($7<>'' AND regexp_replace(upper(COALESCE(property_address,'')),'[^A-Z0-9]','','g')=regexp_replace(upper($7),'[^A-Z0-9]','','g'))
+    ) AND ($8='' OR lower(county_name)=lower($8))`,
+    [source.id,externalId,JSON.stringify({sourceId:source.id,externalId,record}),explicitTransfer,state,apn,address,county]);
+}
+function socrataRecordId(row:any,index:number): string {
+  const id = row?.id ?? row?.sid ?? row?.parcel_id ?? row?.apn ?? row?.parcel_number ?? row?.case_number;
+  return id == null ? `row-${index}-${digest(row).slice(0,16)}` : String(id);
+}
+export async function collectApprovedSocrataSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const src = await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!src) throw new Error('Database query did not return a result.');
+  const source = src.rows[0];
+  if(!source) throw new Error(`Unknown source ${sourceId}`);
+  if(source.provider!=='socrata') throw new Error('This collector only accepts Socrata sources.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by its explicit open-license evidence.');
+  const run = await queryPg(`INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id`,[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
+  const runId=run.rows[0].id;
+  let offset=mode==='initial'?Math.max(0,Number(source.last_cursor||0)):0,pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try {
+    while(pages<2000){
+      const url=new URL(String(source.api_url));
+      url.searchParams.set('$limit',String(PAGE_SIZE));url.searchParams.set('$offset',String(offset));
+      
+      const rows=await getJson(url.toString());
+      if(!Array.isArray(rows)) throw new Error('Socrata returned a non-array page.');
+      pages++;received+=rows.length;
+      for(let i=0;i<rows.length;i++){
+        const row=rows[i];if(!row||typeof row!=='object'){rejected++;continue;}
+        const externalId=socrataRecordId(row,offset+i);const hash=digest(row);
+        const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+        if(!prior) throw new Error('Database query did not return observation state.');
+        await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+          VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+          ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+          [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(row),hash]);
+        if(prior.rowCount===0) inserted++; else if(prior.rows[0].payload_sha256===hash) unchanged++; else updated++;
+        await persistProbateEvent(source,row,externalId);
+        await persistAssessorMatch(source,row,externalId);
+      }
+      if(rows.length<PAGE_SIZE) break;
+      offset+=rows.length;
+      await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,String(offset)]);
+      await wait(2000);
+      if(pages>=2000) throw new Error("Socrata source exceeded the 1,000,000-row safety ceiling; checkpointed continuation is required.");
+    }
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
+    return {pages,received,inserted,updated,unchanged,rejected};
+  } catch(error) {
+    const message=error instanceof Error?error.message:String(error);
+    const pause=message.match(/SOURCE_PAUSE:(401|403|429|503):([^:]*):/);
+    const challenge=/access challenge|non-json response/i.test(message);
+    const blocked=Boolean(pause&&(pause[1]==='401'||pause[1]==='403'))||challenge;
+    const retryMs=pause?retryAfterMs(pause[2]||null):null;
+    const nextEligible=blocked?'':new Date(Date.now()+Math.max(retryMs??(pause?60*60_000:15*60_000),15*60_000)).toISOString();
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
+    await queryPg(`UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2,next_eligible_at=NULLIF($3,'')::timestamptz,authorization_status=CASE WHEN $4 THEN 'pending_review' ELSE authorization_status END WHERE id=$1`,[sourceId,message,nextEligible,blocked]);
+    throw error;
+  }
+}
+
+/** Collects only publicly shared ArcGIS Feature Services carrying explicit open-license metadata. */
+export async function collectApprovedArcgisSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const src=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!src) throw new Error('Database query did not return a source row.');
+  const source=src.rows[0];
+  if(!source) throw new Error(`Unknown source ${sourceId}`);
+  if(source.provider!=='arcgis_hub') throw new Error('This collector only accepts ArcGIS sources.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by explicit open-license evidence.');
+  const serviceUrl=new URL(String(source.api_url));serviceUrl.searchParams.set('f','json');
+  const service=await getJson(serviceUrl.toString());
+  const layers=[...(Array.isArray(service.layers)?service.layers:[]),...(Array.isArray(service.tables)?service.tables:[])];
+  if(layers.length===0) throw new Error('ArcGIS item is not a queryable Feature Service.');
+  const run=await queryPg('INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id',[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
+  const runId=run.rows[0].id;
+  let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    for(const layer of layers){
+      const layerBase=String(source.api_url).replace(/\/$/,'')+'/'+Number(layer.id);
+      const idsUrl=new URL(`${layerBase}/query`);
+      idsUrl.searchParams.set('where','1=1');idsUrl.searchParams.set('returnIdsOnly','true');idsUrl.searchParams.set('f','json');
+      const idResult=await getJson(idsUrl.toString());
+      const objectIds=Array.isArray(idResult.objectIds)?idResult.objectIds:[];
+      const resumeOffset=mode==='initial'?Math.max(0,Number(source.last_cursor||0)):0;
+      for(let offset=resumeOffset;offset<objectIds.length;offset+=PAGE_SIZE){
+        const batch=objectIds.slice(offset,offset+PAGE_SIZE);
+        const pageUrl=new URL(`${layerBase}/query`);
+        pageUrl.searchParams.set('objectIds',batch.join(','));pageUrl.searchParams.set('outFields','*');
+        pageUrl.searchParams.set('returnGeometry','true');pageUrl.searchParams.set('f','json');
+        const page=await getJson(pageUrl.toString());
+        const features=Array.isArray(page.features)?page.features:[];
+        pages++;received+=features.length;
+        for(let i=0;i<features.length;i++){
+          const feature=features[i];const attrs=feature?.attributes;
+          if(!attrs||typeof attrs!=='object'){rejected++;continue;}
+          const externalId=String(attrs.OBJECTID??attrs.objectid??attrs.FID??batch[i]??'');
+          if(!externalId){rejected++;continue;}
+          const payload={attributes:attrs,geometry:feature.geometry??null,layerId:layer.id,layerName:layer.name??''};
+          const hash=digest(payload);
+          const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,`${layer.id}:${externalId}`]);
+          if(!prior) throw new Error('Database query did not return observation state.');
+          await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+            VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+            ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+            [sourceId,`${layer.id}:${externalId}`,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(payload),hash]);
+          if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+          await persistProbateEvent(source,payload.attributes,`${layer.id}:${externalId}`);
+          await persistAssessorMatch(source,payload.attributes,`${layer.id}:${externalId}`);
+        }
+        await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,String(offset+batch.length)]);
+        await wait(2000);
+      }
+    }
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
+    return {pages,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
+    await queryPg('UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2 WHERE id=$1',[sourceId,message]);
+    throw error;
+  }
+}
