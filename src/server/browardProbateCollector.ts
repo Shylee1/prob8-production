@@ -59,6 +59,35 @@ export function buildBrowardSearchUrl(
   return url.toString();
 }
 
+export function buildBrowardCaseDetailUrl(uri: string, authKey: string): string {
+  const path = uri.startsWith('/') ? uri : `/${uri}`;
+  if (!/^\/case\/[A-Za-z0-9-]+\/(?:case|events_and_documents|hearings)$/i.test(path)) {
+    throw new Error('Broward case-detail URI is outside the documented case resources.');
+  }
+  const url = new URL(`${API_ROOT}${path}.json`);
+  url.searchParams.set('auth_key', authKey);
+  return url.toString();
+}
+
+async function fetchCaseResource(uri: string, authKey: string): Promise<ApiRecord> {
+  const response = await fetch(buildBrowardCaseDetailUrl(uri, authKey), {
+    method: 'GET',
+    headers: { Accept: 'application/json', 'User-Agent': 'Prob8-Authorized-Court-Data/1.0' },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    redirect: 'error',
+  });
+  if (!response.ok) {
+    if ([429, 503].includes(response.status)) await sleep(retryAfterMs(response.headers.get('retry-after')));
+    throw new Error(`Broward case-detail API returned HTTP ${response.status}; the source run was stopped.`);
+  }
+  const payload = await response.json() as unknown;
+  const record = Array.isArray(payload) ? payload[0] : payload;
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    throw new Error('Broward case-detail API returned an unexpected response shape; source run stopped.');
+  }
+  return record as ApiRecord;
+}
+
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -207,6 +236,87 @@ async function persistRecord(sourceId: string, record: ApiRecord): Promise<boole
   return observation.rows[0]?.inserted ?? false;
 }
 
+async function persistBrowardCaseDetails(
+  sourceId: string,
+  caseNumber: string,
+  searchRecord: ApiRecord,
+  apiKey: string
+): Promise<{ inserted: number; events: number }> {
+  let inserted = 0;
+  const summaryUri = textValue(searchRecord, 'uri_case');
+  const eventsUri = textValue(searchRecord, 'uri_events') || textValue(searchRecord, 'uri_events_and_documents');
+  let summary: ApiRecord = {};
+  if (summaryUri) {
+    await sleep(REQUEST_DELAY_MS);
+    summary = sanitizeBrowardRecord(await fetchCaseResource(summaryUri, apiKey));
+    const summaryHash = createHash('sha256').update(JSON.stringify(summary)).digest('hex');
+    const result = await queryPg(
+      `INSERT INTO public.source_observations
+        (source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+       VALUES($1,$2,'probate_docket','FL','Broward',$3::jsonb,$4)
+       ON CONFLICT(source_id,external_record_id) DO UPDATE SET
+         payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true
+       RETURNING (xmax=0) AS inserted`,
+      [sourceId, `${caseNumber}:case-summary`, JSON.stringify(summary), summaryHash]
+    );
+    if (!result) throw new Error('Database did not confirm Broward case-summary persistence.');
+    if (result.rows[0]?.inserted) inserted++;
+  }
+  if (!eventsUri) return { inserted, events: 0 };
+
+  await sleep(REQUEST_DELAY_MS);
+  const response = await fetchCaseResource(eventsUri, apiKey);
+  const rawEvents = Array.isArray(response.EventList) ? response.EventList : [];
+  const subject = subjectName(summary) || subjectName(searchRecord);
+  let eventCount = 0;
+  for (const rawEvent of rawEvents) {
+    if (!rawEvent || typeof rawEvent !== 'object') continue;
+    const event = rawEvent as ApiRecord;
+    const description = textValue(event, 'Description');
+    if (!description) continue;
+    const eventDate = parseClerkDate(textValue(event, 'EventDate'));
+    const documents = Array.isArray(event.EventDocumentList)
+      ? event.EventDocumentList
+          .filter((item) => item && typeof item === 'object' && (item as ApiRecord).Confidential !== true)
+          .map((item) => ({
+            name: textValue(item as ApiRecord, 'Name'),
+            pageCount: Number((item as ApiRecord).PageCount) || null,
+          }))
+          .filter((item) => item.name)
+      : [];
+    // Keep docket chronology and non-confidential document labels only. The Clerk's
+    // commercial API does not provide electronic document downloads.
+    const safeEvent = {
+      EventDate: eventDate || textValue(event, 'EventDate'),
+      Description: description,
+      EventDocuments: documents,
+    };
+    const hash = createHash('sha256').update(JSON.stringify(safeEvent)).digest('hex');
+    const observation = await queryPg(
+      `INSERT INTO public.source_observations
+        (source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+       VALUES($1,$2,'probate_docket','FL','Broward',$3::jsonb,$4)
+       ON CONFLICT(source_id,external_record_id) DO UPDATE SET
+         payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true
+       RETURNING (xmax=0) AS inserted`,
+      [sourceId, `${caseNumber}:event:${hash.slice(0,24)}`, JSON.stringify(safeEvent), hash]
+    );
+    if (!observation) throw new Error('Database did not confirm Broward docket-event persistence.');
+    if (observation.rows[0]?.inserted) inserted++;
+    await queryPg(
+      `INSERT INTO public.probate_case_events
+        (source_id,external_case_id,state_code,county_name,case_number,event_type,event_date,subject_name,source_url,raw_payload)
+       VALUES($1,$2,'FL','Broward',$3,$4,NULLIF($5,'')::date,NULLIF($6,''),'https://www.browardclerk.org/',$7::jsonb)
+       ON CONFLICT(source_id,external_case_id,event_type,event_date) DO UPDATE SET
+         subject_name=COALESCE(NULLIF(EXCLUDED.subject_name,''),public.probate_case_events.subject_name),
+         raw_payload=EXCLUDED.raw_payload,observed_at=now()`,
+      [sourceId, caseNumber, caseNumber, description, eventDate || '', subject, JSON.stringify(safeEvent)]
+    );
+    eventCount++;
+  }
+  return { inserted, events: eventCount };
+}
+
 export async function runBrowardProbateCollector(
   mode: 'initial' | 'incremental'
 ): Promise<{ windows: number; pages: number; records: number; inserted: number }> {
@@ -235,7 +345,7 @@ export async function runBrowardProbateCollector(
   );
   if (!run) throw new Error('Could not create Broward source ingestion run.');
   const runId = run.rows[0].id;
-  let pages = 0, records = 0, inserted = 0, requestCount = 0;
+  let pages = 0, records = 0, inserted = 0, requestCount = 0, detailEvents = 0;\n  const detailedCases = new Set<string>();\n  const fetchCaseDetails = process.env.BROWARD_PROBATE_FETCH_CASE_DETAILS === 'true';
   let resume = { windowIndex: 0, methodIndex: 0, page: 1 };
   if (mode === 'initial' && source.last_cursor) {
     try {
@@ -270,7 +380,18 @@ export async function runBrowardProbateCollector(
           const rows = await fetchPage(url);
           pages += 1;
           records += rows.length;
-          for (const row of rows) if (await persistRecord(sourceId, row)) inserted += 1;
+          for (const row of rows) {
+            if (await persistRecord(sourceId, row)) inserted += 1;
+            const caseNumber = textValue(row, 'Case_Number');
+            const status = textValue(row, 'Case_Disposition_Status') || textValue(row, 'Case_Disposition_Code') || 'open';
+            if (fetchCaseDetails && method === 'search_cases_filed' && caseNumber &&
+                isActiveBrowardCaseStatus(status) && !detailedCases.has(caseNumber)) {
+              detailedCases.add(caseNumber);
+              const detailResult = await persistBrowardCaseDetails(sourceId, caseNumber, row, apiKey);
+              inserted += detailResult.inserted;
+              detailEvents += detailResult.events;
+            }
+          }
           if (rows.length < PAGE_SIZE) break;
           if (page === MAX_PAGES_PER_QUERY) {
             throw new Error('Broward API query reached the 1,000-page safety ceiling; this run is incomplete.');
@@ -287,7 +408,7 @@ export async function runBrowardProbateCollector(
       'UPDATE public.data_sources SET last_success_at=now(),last_modified_at=now(),last_cursor=NULL,consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',
       [sourceId]
     );
-    return { windows: windows.length, pages, records, inserted };
+    return { windows: windows.length, pages, records, inserted, detailedCases: detailedCases.size, detailEvents };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const blocked = /HTTP (401|403)|unexpected response shape/i.test(message);
