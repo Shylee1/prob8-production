@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { lookupProbateCandidateOnSocrataAssessor } from './nationwideSourceDiscovery.ts';
+import { lookupProbateCandidateOnAssessor } from './nationwideSourceDiscovery.ts';
 
 const args=process.argv.slice(2);
 const value=(name:string)=>args.find((arg)=>arg.startsWith(`--${name}=`))?.slice(name.length+3)||'';
