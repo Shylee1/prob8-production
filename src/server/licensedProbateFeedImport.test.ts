@@ -23,6 +23,7 @@ describe('licensed national probate feed import', () => {
       Status: 'Open',
       FilingDate: '2026-12-01',
       UpdatedAt: '2026-12-18T14:30:00Z',
+      RefreshedAt: '2026-12-20T08:00:00Z',
       Property_Address: '100 Main St',
       Parcel_ID: '0012345',
       Mailing_Address: 'PO Box 9',
@@ -37,6 +38,7 @@ describe('licensed national probate feed import', () => {
       case_status: 'Status',
       filing_date: 'FilingDate',
       source_updated_at: 'UpdatedAt',
+      source_refreshed_at: 'RefreshedAt',
       property_address: 'Property_Address',
       parcel_id: 'Parcel_ID',
     });
@@ -48,6 +50,7 @@ describe('licensed national probate feed import', () => {
       case_status: 'Open',
       filing_date: '2026-12-01',
       source_updated_at: '2026-12-18T14:30:00.000Z',
+      source_refreshed_at: '2026-12-20T08:00:00.000Z',
       property_address: '100 Main St',
       parcel_id: '0012345',
       source_url: '',

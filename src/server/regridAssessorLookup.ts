@@ -71,23 +71,29 @@ export function normalizeRegridParcelFeature(
   // Preserve assessor owner mailing fields: they are part of the public parcel record
   // and useful for property-owner outreach. Probate-party addresses remain filtered.
   const sourceRefresh = String(fields.ll_last_refresh || fields.last_refresh || countyMetadata?.lastRefresh || '').trim();
-  const assessorDataDate = countyMetadata?.assessorDataDate || null;
-  if (sourceRefresh) {
-    record.ll_last_refresh = sourceRefresh;
-    const refreshMs = Date.parse(sourceRefresh);
+  const assessorDataDate = String(fields.assessor_data_date || countyMetadata?.assessorDataDate || '').trim() || null;
+  const regridRecordUpdatedAt = String(fields.ll_updated_at || '').trim() || null;
+  if (sourceRefresh) record.ll_last_refresh = sourceRefresh;
+  const ageBasisDate = assessorDataDate || sourceRefresh;
+  if (ageBasisDate) {
+    const refreshMs = Date.parse(ageBasisDate);
     const ageDays = Number.isFinite(refreshMs)
       ? Math.max(0, Math.floor((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - refreshMs) / 86_400_000))
       : null;
     record.prob8_source_freshness = {
       source: 'Regrid county-source lineage',
-      last_county_refresh: sourceRefresh,
+      county_last_refresh: countyMetadata?.lastRefresh || sourceRefresh || null,
+      parcel_last_refresh: fields.ll_last_refresh || null,
       assessor_data_date: assessorDataDate,
+      regrid_record_updated_at: regridRecordUpdatedAt,
+      age_basis: assessorDataDate ? 'assessor_data_date' : 'last_refresh_fallback',
       age_days: ageDays,
       status: ageDays === null ? 'unknown' : ageDays > 365 ? 'stale' : ageDays > 180 ? 'aging' : 'recent',
     };
   }
   if (countyMetadata?.geoid) record.prob8_county_geoid = countyMetadata.geoid;
   if (assessorDataDate) record.prob8_assessor_data_date = assessorDataDate;
+  if (regridRecordUpdatedAt) record.ll_updated_at = regridRecordUpdatedAt;
   return sanitizePublicRecord(record, { preserveAssessorOwnerMailing: true });
 }
 
@@ -328,15 +334,19 @@ export async function lookupProbateCandidateOnRegridAssessor(
         [sourceId, externalId]
       );
       if (!prior) throw new Error('Database query did not return observation state.');
-      const sourceRefresh = String(safeRow.ll_last_refresh || '').trim();
-      const sourceRefreshMs = sourceRefresh ? Date.parse(sourceRefresh) : NaN;
-      const sourceRecordUpdatedAt = Number.isFinite(sourceRefreshMs) ? new Date(sourceRefreshMs).toISOString() : null;
+      const sourceRecordDate = String(safeRow.prob8_assessor_data_date || safeRow.ll_last_refresh || '').trim();
+      const sourceRefreshDate = String(safeRow.ll_last_refresh || '').trim();
+      const sourceRecordMs = sourceRecordDate ? Date.parse(sourceRecordDate) : NaN;
+      const sourceRefreshMs = sourceRefreshDate ? Date.parse(sourceRefreshDate) : NaN;
+      const sourceRecordUpdatedAt = Number.isFinite(sourceRecordMs) ? new Date(sourceRecordMs).toISOString() : null;
+      const sourceRefreshedAt = Number.isFinite(sourceRefreshMs) ? new Date(sourceRefreshMs).toISOString() : null;
       await queryPg(
-        "INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256,source_record_updated_at) " +
-        "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::timestamptz) " +
+        "INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256,source_record_updated_at,source_refreshed_at) " +
+        "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::timestamptz,$9::timestamptz) " +
         "ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload," +
         "payload_sha256=EXCLUDED.payload_sha256," +
         "source_record_updated_at=COALESCE(EXCLUDED.source_record_updated_at,source_observations.source_record_updated_at)," +
+        "source_refreshed_at=COALESCE(EXCLUDED.source_refreshed_at,source_observations.source_refreshed_at)," +
         "last_seen_at=now(),is_current=true",
         [
           sourceId,
@@ -347,6 +357,7 @@ export async function lookupProbateCandidateOnRegridAssessor(
           JSON.stringify(safeRow),
           hash,
           sourceRecordUpdatedAt,
+          sourceRefreshedAt,
         ]
       );
       if (prior.rowCount === 0) inserted++;

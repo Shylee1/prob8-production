@@ -19,6 +19,7 @@ export interface LicensedProbateFieldMap {
   case_status: string;
   filing_date?: string;
   source_updated_at?: string;
+  source_refreshed_at?: string;
   property_address?: string;
   parcel_id?: string;
   source_url?: string;
@@ -101,6 +102,7 @@ export function normalizeLicensedProbateRecord(
     case_status: get('case_status'),
     filing_date: get('filing_date'),
     source_updated_at: normalizeSourceTimestamp(get('source_updated_at')),
+    source_refreshed_at: normalizeSourceTimestamp(get('source_refreshed_at')),
     property_address: get('property_address'),
     parcel_id: get('parcel_id'),
     source_url: get('source_url'),
@@ -205,13 +207,14 @@ export async function importLicensedProbateFile(
       );
       if (!prior) throw new Error('Database query did not return source observation state.');
       await queryPg(
-        "INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256,source_record_updated_at) " +
-        "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::timestamptz) " +
+        "INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256,source_record_updated_at,source_refreshed_at) " +
+        "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::timestamptz,$9::timestamptz) " +
         "ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload," +
         "payload_sha256=EXCLUDED.payload_sha256," +
         "source_record_updated_at=COALESCE(EXCLUDED.source_record_updated_at,source_observations.source_record_updated_at)," +
+        "source_refreshed_at=COALESCE(EXCLUDED.source_refreshed_at,source_observations.source_refreshed_at)," +
         "last_seen_at=now(),is_current=true",
-        [sourceId, externalId, source.source_kind, normalized.state, normalized.county, JSON.stringify(payload), hash, normalized.source_updated_at || null]
+        [sourceId, externalId, source.source_kind, normalized.state, normalized.county, JSON.stringify(payload), hash, normalized.source_updated_at || null, normalized.source_refreshed_at || null]
       );
       if (prior.rowCount === 0) inserted++;
       else if (prior.rows[0].payload_sha256 === hash) unchanged++;
