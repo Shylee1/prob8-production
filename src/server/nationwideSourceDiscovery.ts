@@ -199,6 +199,13 @@ export function extractParcelIdentifier(record: Record<string, unknown>): string
 export function extractParcelOwnerName(record: Record<string, unknown>): string {
   return fieldValue(record,/^(?:owner|owner_name|ownername|own_name|own_name1|own_name_1|ownr_name|taxpayer_name)$/i);
 }
+export function normalizeOwnerNameForMatch(value: string): string {
+  let name=value.normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').trim();
+  const parts=name.split(',').map(part=>part.trim()).filter(Boolean);
+  if(parts.length>1) name=[...parts.slice(1),parts[0]].join(' ');
+  name=name.replace(/^(?:IN RE\\s+)?ESTATE OF[:\\s]*/i,'').replace(/\\b(?:ESTATE|DECEASED)\\b/gi,' ');
+  return name.toUpperCase().replace(/[^A-Z0-9]/g,'');
+}
 
 export function isActiveProbateStatus(status: string): boolean {
   const value=status.trim().toLowerCase();
@@ -252,7 +259,7 @@ async function persistAssessorMatch(source:any, record:any, externalId:string):P
   if(!/^[A-Z]{2}$/.test(state)||!county||(!apn&&!address)) return;
   const eventType=fieldValue(record,/(sale|deed|transfer|recording).*(status|type)|^(status|record_type|transaction_type)$/);
   const explicitTransfer=/sale|deed|transfer|conveyance|sold/i.test(eventType);
-  const ownerName=extractParcelOwnerName(record);
+  const ownerName=normalizeOwnerNameForMatch(extractParcelOwnerName(record));
   const assessorEvidence={sourceId:source.id,externalId,matchMethod:'parcel_identifier_or_situs',record};
   await queryPg(`UPDATE public.probate_property_candidates SET
       assessor_source_id=$1,assessor_record_id=$2,assessor_evidence=$3::jsonb,
@@ -271,8 +278,11 @@ async function persistAssessorMatch(source:any, record:any, externalId:string):P
       `SELECT DISTINCT ON (case_number) case_number,subject_name,event_type
        FROM public.probate_case_events
        WHERE state_code=$1 AND lower(county_name)=lower($2)
-         AND regexp_replace(upper(COALESCE(subject_name,'')),'[^A-Z0-9]','','g')
-             = regexp_replace(upper($3),'[^A-Z0-9]','','g')
+         AND regexp_replace(upper(
+           CASE WHEN position(',' in COALESCE(subject_name,''))>0 THEN
+             concat_ws(' ',NULLIF(trim(split_part(subject_name,',',2)),''),NULLIF(trim(split_part(subject_name,',',3)),''),NULLIF(trim(split_part(subject_name,',',1)),''))
+           ELSE regexp_replace(COALESCE(subject_name,''),'^(IN RE[[:space:]]+)?ESTATE OF[[:space:]:]*','','i') END
+         ),'[^A-Z0-9]','','g')=$3
        ORDER BY case_number,event_date DESC NULLS LAST`,
       [state,county,ownerName]
     );
