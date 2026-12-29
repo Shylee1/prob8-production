@@ -1,10 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint } from './nationwideSourceDiscovery.ts';
+import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier } from './nationwideSourceDiscovery.ts';
 import { buildBrowardDateWindows, buildBrowardSearchUrl, sanitizeBrowardRecord } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
+  it('only treats explicit situs/property fields as real-estate addresses',()=>{
+    assert.equal(extractPropertyAddress({Party_Address:'executor mailing address',Mailing_Address:'PO Box 10',Address:'ambiguous address'}),'');
+    assert.equal(extractPropertyAddress({Situs_Address:'100 Main St'}),'100 Main St');
+    assert.equal(extractPropertyAddress({PHY_ADDR1:'200 Oak Ave'}),'200 Oak Ave');
+    assert.equal(extractParcelIdentifier({Folio:'0012345678901'}),'0012345678901');
+  });
+
   it('resumes ArcGIS bootstrap from the correct layer and offset',()=>{
     assert.deepEqual(parseArcgisCheckpoint('{"layerIndex":2,"offset":4000}'),{layerIndex:2,offset:4000});
     assert.deepEqual(parseArcgisCheckpoint('1500'),{layerIndex:0,offset:1500});
