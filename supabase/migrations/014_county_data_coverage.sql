@@ -42,7 +42,9 @@ FROM public.us_county_directory c
 LEFT JOIN public.data_sources s
   ON (
       s.jurisdiction_state = c.state_code
-      OR (s.jurisdiction_state IS NULL AND s.jurisdiction_county IS NULL AND s.source_metadata->>'statewide' = 'true')
+      OR (s.jurisdiction_state IS NULL AND s.jurisdiction_county IS NULL AND (
+        s.source_metadata->>'statewide' = 'true' OR s.source_metadata->'covered_county_geoids' ? c.geoid
+      ))
     )
  AND (
       lower(regexp_replace(trim(coalesce(s.jurisdiction_county,'')), '[[:space:]]+county$', '', 'i')) = lower(c.county_name)
@@ -52,6 +54,7 @@ LEFT JOIN public.data_sources s
           s.source_metadata->>'statewide' = 'true'
           OR lower(coalesce(s.source_coverage,'')) LIKE 'statewide%'
           OR lower(coalesce(s.source_coverage,'')) LIKE 'nationwide%'
+          OR s.source_metadata->'covered_county_geoids' ? c.geoid
         )
       )
  )
