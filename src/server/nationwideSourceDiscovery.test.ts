@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { buildSocrataPageUrl, buildSocrataOwnerLookupUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, normalizeOwnerNameForMatch, normalizeCountyNameForMatch, buildProbateOwnerMatchKey, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
+import { buildSocrataPageUrl, buildSocrataOwnerLookupUrl, buildArcgisOwnerLookupUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, normalizeOwnerNameForMatch, normalizeCountyNameForMatch, buildProbateOwnerMatchKey, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
 import { buildBrowardDateWindows, buildBrowardSearchUrl, buildBrowardCaseDetailUrl, sanitizeBrowardRecord, isActiveBrowardCaseStatus } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
@@ -101,6 +101,16 @@ describe('nationwide source discovery primitives',()=>{
     assert.equal(url.searchParams.get('$where'),"owner_name = 'O\\'NEIL, JANE' AND county_name = 'Muskogee County'");
     assert.equal(url.searchParams.get('$limit'),'25');
     assert.throws(()=>buildSocrataOwnerLookupUrl('https://data.example.gov/resource/abcd-1234.json','owner_name;drop_table',"Jane"),/field mapping is invalid/);
+  });
+  it('builds exact, bounded ArcGIS owner and county queries for one Feature Service layer',()=>{
+    const url=new URL(buildArcgisOwnerLookupUrl('https://services.example.gov/arcgis/rest/services/Parcels/FeatureServer',2,'OWNER_NAME',"O'NEIL, JANE",'COUNTY','Muskogee County',100));
+    assert.equal(url.pathname,'/arcgis/rest/services/Parcels/FeatureServer/2/query');
+    assert.equal(url.searchParams.get('where'),"OWNER_NAME = 'O''NEIL, JANE' AND COUNTY = 'Muskogee County'");
+    assert.equal(url.searchParams.get('resultRecordCount'),'25');
+    assert.equal(url.searchParams.get('returnGeometry'),'false');
+    assert.throws(()=>buildArcgisOwnerLookupUrl('https://services.example.gov/FeatureServer',-1,'OWNER',"Jane"),/field mapping is invalid/);
+    assert.throws(()=>buildArcgisOwnerLookupUrl('https://services.example.gov/MapServer',0,'OWNER',"Jane"),/FeatureServer service URL/);
+    assert.throws(()=>buildArcgisOwnerLookupUrl('https://services.example.gov/FeatureServer',0,'OWNER;DROP',"Jane"),/field mapping is invalid/);
   });
   it('uses a timestamp delta with a bounded overlap for recurring Socrata runs',()=>{
     const url=new URL(buildSocrataPageUrl('https://data.example.gov/resource/abcd-1234.json',0,'incremental','2026-12-28T12:00:00.000Z'));
