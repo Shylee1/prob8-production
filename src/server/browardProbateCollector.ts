@@ -96,6 +96,12 @@ async function fetchPage(url: string): Promise<ApiRecord[]> {
 const SENSITIVE_FIELD = /(?:^|_)(?:date_of_birth|dob|ssn|social_security_number|email|phone|telephone|mobile)(?:$|_)/i;
 const PERSONAL_ADDRESS_FIELD = /^(?:party|decedent|heir|executor|administrator|attorney|personal_representative|mailing)_address$/i;
 
+export function isActiveBrowardCaseStatus(status: string): boolean {
+  const value=status.trim().toLowerCase();
+  if(!value || /closed|disposed|dismissed|withdrawn|terminated|finalized|inactive|cancelled|canceled|denied/.test(value)) return false;
+  return /open|active|pending|filed|undisposed|in progress|awaiting/.test(value);
+}
+
 function firstFieldValue(record: ApiRecord, pattern: RegExp): string {
   for (const [key, value] of Object.entries(record)) {
     if (pattern.test(key) && value != null && String(value).trim()) return String(value).trim();
@@ -183,7 +189,7 @@ async function persistRecord(sourceId: string, record: ApiRecord): Promise<boole
   );
   // A court case is not itself a property. Do not create a property candidate
   // unless the source record explicitly supplies a situs/property address or parcel ID.
-  if (propertyAddress || parcelApn) {
+  if ((propertyAddress || parcelApn) && isActiveBrowardCaseStatus(status)) {
     await queryPg(
       `INSERT INTO public.probate_property_candidates
         (candidate_id,state_code,county_name,case_number,decedent_name,filing_date,property_address,parcel_apn,case_status,court_evidence,last_case_check_at)
