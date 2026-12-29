@@ -167,7 +167,7 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
 }
 
 const PRIVATE_CONTACT_FIELD = /(?:^|_)(?:date_of_birth|dob|ssn|social_security_number|email|phone|telephone|mobile|fax)(?:$|_)/i;
-const PRIVATE_MAILING_FIELD = /^(?:mailing_address|mailing_addr|mail_addr[0-9]*|owner_address|owner_mail(?:ing)?_address|own_addr[0-9]*|party_address|decedent_address|heir_address|executor_address|administrator_address|attorney_address|personal_representative_address)$/i;
+const PRIVATE_MAILING_FIELD = /^(?:mailing_address|mailing_addr[0-9]*|mail_address|mail_addr[0-9]*|owner_address|owner_mail(?:ing)?_(?:address|addr[0-9]*)|own_addr[0-9]*|party_address|decedent_address|heir_address|executor_address|administrator_address|attorney_address|personal_representative_address)$/i;
 
 export function sanitizePublicRecord(record: Record<string, unknown>): Record<string, unknown> {
   const safe: Record<string, unknown> = {};
