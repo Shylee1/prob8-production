@@ -40,7 +40,10 @@ SELECT
   ) AS enabled_sources
 FROM public.us_county_directory c
 LEFT JOIN public.data_sources s
-  ON s.jurisdiction_state = c.state_code
+  ON (
+      s.jurisdiction_state = c.state_code
+      OR (s.jurisdiction_state IS NULL AND s.jurisdiction_county IS NULL AND s.source_metadata->>'statewide' = 'true')
+    )
  AND (
       lower(regexp_replace(trim(coalesce(s.jurisdiction_county,'')), '[[:space:]]+county$', '', 'i')) = lower(c.county_name)
       OR (
