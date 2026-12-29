@@ -177,6 +177,9 @@ export function extractPropertyAddress(record: Record<string, unknown>): string 
 export function extractParcelIdentifier(record: Record<string, unknown>): string {
   return fieldValue(record,/^(?:apn|parcel_id|parcel_number|parcel_no|parcel|folio|folio_number|parcelid)$/i);
 }
+export function extractParcelOwnerName(record: Record<string, unknown>): string {
+  return fieldValue(record,/^(?:owner|owner_name|ownername|own_name|own_name1|own_name_1|ownr_name|taxpayer_name)$/i);
+}
 
 async function persistProbateEvent(source:any, record:any, externalId:string):Promise<void>{
   if(!['probate_docket','estate_notice'].includes(String(source.source_kind))) return;
@@ -224,6 +227,8 @@ async function persistAssessorMatch(source:any, record:any, externalId:string):P
   if(!/^[A-Z]{2}$/.test(state)||!county||(!apn&&!address)) return;
   const eventType=fieldValue(record,/(sale|deed|transfer|recording).*(status|type)|^(status|record_type|transaction_type)$/);
   const explicitTransfer=/sale|deed|transfer|conveyance|sold/i.test(eventType);
+  const ownerName=extractParcelOwnerName(record);
+  const assessorEvidence={sourceId:source.id,externalId,matchMethod:'parcel_identifier_or_situs',record};
   await queryPg(`UPDATE public.probate_property_candidates SET
       assessor_source_id=$1,assessor_record_id=$2,assessor_evidence=$3::jsonb,
       property_availability=CASE WHEN $4 THEN 'unavailable' ELSE property_availability END,
@@ -232,7 +237,35 @@ async function persistAssessorMatch(source:any, record:any, externalId:string):P
       ($6<>'' AND regexp_replace(upper(COALESCE(parcel_apn,'')),'[^A-Z0-9]','','g')=regexp_replace(upper($6),'[^A-Z0-9]','','g'))
       OR ($7<>'' AND regexp_replace(upper(COALESCE(property_address,'')),'[^A-Z0-9]','','g')=regexp_replace(upper($7),'[^A-Z0-9]','','g'))
     ) AND ($8='' OR lower(county_name)=lower($8))`,
-    [source.id,externalId,JSON.stringify({sourceId:source.id,externalId,record}),explicitTransfer,state,apn,address,county]);
+    [source.id,externalId,JSON.stringify(assessorEvidence),explicitTransfer,state,apn,address,county]);
+
+  // Exact owner-name matches create reviewable property candidates when the
+  // court feed did not expose a situs address. They are not title verification.
+  if(ownerName && (apn || address)){
+    const matches=await queryPg<{case_number:string;subject_name:string|null;event_type:string|null}>(
+      `SELECT DISTINCT ON (case_number) case_number,subject_name,event_type
+       FROM public.probate_case_events
+       WHERE state_code=$1 AND lower(county_name)=lower($2)
+         AND regexp_replace(upper(COALESCE(subject_name,'')),'[^A-Z0-9]','','g')
+             = regexp_replace(upper($3),'[^A-Z0-9]','','g')
+       ORDER BY case_number,event_date DESC NULLS LAST`,
+      [state,county,ownerName]
+    );
+    for(const match of matches?.rows ?? []){
+      const candidateId=digest({state,county:county.toLowerCase(),caseNumber:match.case_number.toLowerCase()});
+      await queryPg(`INSERT INTO public.probate_property_candidates
+        (candidate_id,state_code,county_name,case_number,decedent_name,property_address,parcel_apn,case_status,court_evidence,last_case_check_at,last_property_check_at,assessor_source_id,assessor_record_id,assessor_evidence)
+       VALUES($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),$8,$9::jsonb,now(),now(),$10,$11,$12::jsonb)
+       ON CONFLICT(state_code,county_name,case_number) DO UPDATE SET
+         property_address=COALESCE(NULLIF(EXCLUDED.property_address,''),public.probate_property_candidates.property_address),
+         parcel_apn=COALESCE(NULLIF(EXCLUDED.parcel_apn,''),public.probate_property_candidates.parcel_apn),
+         assessor_source_id=EXCLUDED.assessor_source_id,assessor_record_id=EXCLUDED.assessor_record_id,
+         assessor_evidence=EXCLUDED.assessor_evidence,last_seen_at=now(),last_property_check_at=now()`,
+        [candidateId,state,county,match.case_number,match.subject_name||ownerName,address,apn,match.event_type||'unknown',
+         JSON.stringify({matchMethod:'exact_normalized_owner_name',confidence:'review_required',warning:'Owner-name match is a candidate only; verify ownership and estate interest against official deed and probate documents.',probateSourceEvent:match}),
+         source.id,externalId,JSON.stringify(assessorEvidence)]);
+    }
+  }
 }
 export function buildSocrataPageUrl(apiUrl:string,offset:number,mode:'initial'|'incremental',lastSuccessAt?:string|null):string {
   const url=new URL(apiUrl);
