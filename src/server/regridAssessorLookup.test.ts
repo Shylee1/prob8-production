@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRegridOwnerLookupUrl, formatRegridOwnerQuery, normalizeRegridParcelFeature } from './regridAssessorLookup.ts';
+import { buildRegridOwnerLookupUrl, findRegridCountyPath, formatRegridOwnerQuery, normalizeRegridParcelFeature } from './regridAssessorLookup.ts';
 
 describe('Regrid nationwide assessor lookup', () => {
   it('formats owner searches in Regrid Last, First format', () => {
@@ -34,6 +34,17 @@ describe('Regrid nationwide assessor lookup', () => {
     ), /documented parcel owner endpoint/);
   });
 
+
+
+  it('resolves county paths from Regrid Verse metadata without county-specific code', () => {
+    const features = [
+      { properties: { state: 'OK', county: 'Muskogee', city: null, path: '/us/ok/muskogee', geoid: '40101' } },
+      { properties: { state: 'OK', county: 'Tulsa', city: null, path: '/us/ok/tulsa', geoid: '40143' } },
+      { properties: { state: 'OK', county: 'Muskogee', city: 'Muskogee', path: '/us/ok/muskogee/muskogee' } },
+    ];
+    assert.equal(findRegridCountyPath(features, 'OK', 'Muskogee County'), '/us/ok/muskogee');
+    assert.throws(() => findRegridCountyPath(features, 'TX', 'Muskogee'), /unambiguous county path/);
+  });
 
   it('normalizes Regrid nested parcel fields and removes owner mailing information', () => {
     const safe = normalizeRegridParcelFeature({
