@@ -208,7 +208,7 @@ export function normalizeOwnerNameForMatch(value: string): string {
 }
 
 export function normalizeCountyNameForMatch(value: string): string {
-  return value.trim().replace(/\\s+county$/i,'').replace(/\\s+/g,' ').toLowerCase();
+  return value.trim().replace(/\s+county$/i,'').replace(/\s+/g,' ').toLowerCase();
 }
 
 type ActiveProbateOwner = { case_number: string; county_name: string; subject_name: string | null; event_type: string | null };
