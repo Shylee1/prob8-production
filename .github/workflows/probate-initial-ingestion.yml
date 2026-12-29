@@ -23,6 +23,10 @@ jobs:
     timeout-minutes: 240
     env:
       DATABASE_URL: ${{ secrets.SUPABASE_DB_URL || secrets.DATABASE_URL }}
+      BROWARD_PROBATE_API_KEY: ${{ secrets.BROWARD_PROBATE_API_KEY }}
+      BROWARD_PROBATE_API_AUTHORIZED: ${{ secrets.BROWARD_PROBATE_API_AUTHORIZED }}
+      BROWARD_PROBATE_INITIAL_START_DATE: ${{ vars.BROWARD_PROBATE_INITIAL_START_DATE }}
+      BROWARD_PROBATE_FETCH_CASE_DETAILS: ${{ vars.BROWARD_PROBATE_FETCH_CASE_DETAILS }}
       NODE_ENV: production
     steps:
       - uses: actions/checkout@v4

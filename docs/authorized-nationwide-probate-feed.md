@@ -18,6 +18,19 @@ The source registry is populated by version-controlled migrations, not a live we
 
 A source is not automatically collected just because it is publicly viewable. It is enabled only when its unattended retrieval method is documented and permitted. We do not invent provider limits. If no numeric rate limit is published, the registry records that fact and uses a conservative internal interval pending confirmation. HTTP 401/403/429/503, CAPTCHA or other access challenges pause the source; workers do not rotate IPs, spoof identities or bypass challenges.
 
+## Individual, case-driven property lookup
+
+Prob8 supports a separate **one probate candidate → one exact assessor owner query** workflow for reviewed Socrata and ArcGIS Feature Service assessor sources. This is distinct from the paginated full-dataset collectors:
+
+- The caller supplies one existing active probate candidate. The worker never enumerates the assessor dataset or constructs a county-wide owner-name list.
+- A source must already be approved by an open commercial-use license or signed agreement and have a reviewed `source_metadata.targeted_lookup` mapping with `enabled=true`, `reviewed=true`, `automation_permitted=true`, an official HTTPS `permission_evidence` URL, and an exact owner field. County field filtering is applied when configured. ArcGIS sources also require a reviewed numeric `layer_id`; ArcGIS query results are keyed by layer and object ID.
+- Each lookup is exact-match only, capped at 25 returned rows, and internally paced (minimum 5 seconds; default 10 seconds). Results are checked again against the normalized decedent name before persistence.
+- Every attempt is audited in `source_targeted_lookup_runs`. The audit stores a hash of the query identity, not the raw decedent name. Normal source-observation hashing and assessor-to-probate evidence matching are reused.
+- No source is automatically enabled by this code. A public web form, searchable portal, or open API does not by itself establish permission for repeated automated lookups.
+- Operator invocation: `npm run lookup:probate-candidate -- --source=<registered-source-id> --candidate=<candidate-sha256>`. The CLI performs one candidate lookup and exits; a scheduler or queue must not fan this out across a county unless the source authorization expressly permits that discovery volume.
+
+**Important:** individually formed requests can still constitute systematic/bulk collection when a worker loops through enough candidates to cover a county or a substantial share of a source. The source's contract, terms, published policy, and applicable law govern the activity—not merely whether each HTTP request contains one name. Targeted lookup is for individually selected candidates within the source's permitted scope; it is not a workaround for a bulk prohibition.
+
 ## Researched sources currently registered
 
 ### Oklahoma
@@ -50,6 +63,22 @@ A source is not automatically collected just because it is publicly viewable. It
 - Assessment/ownership exports and parcel GIS data can be requested in structured formats. Commercial custom extraction is $50/hour with a one-hour minimum. The assessor is not the legal repository of ownership records; the County Clerk is.
 - **Automation status: records request / paid custom export**, not an unattended public API.
 
+### Oklahoma — Muskogee County source audit (December 2026)
+
+**Muskogee County Assessor**
+- Official public property search and interactive mapping: https://www.muskogeeassessor.com/
+- The Assessor states that real-property records are available online and free to the public; the office reports approximately 49,000 real-property parcels.
+- The public site links to individual property search and interactive map experiences. No documented bulk parcel API, machine-readable export endpoint, open-data license, or unattended retrieval permission was located in the official material reviewed.
+- The County's published CAMA vendor contract identifies the assessment software and vendor-created work product as proprietary and restricts copying/disclosure of those materials without written permission. This is not treated as a blanket legal conclusion about public assessment records; it is a reason to obtain written clarification of export, reuse, and redistribution rights before bulk ingestion.
+- **Automation status: individual public lookup only; bulk ingestion pending written permission and a documented export/API.** Do not scrape the search/map UI or treat a publicly viewable record as bulk-use authorization.
+- Property fields to request for a permitted assessor export: parcel/account identifier, situs/property address, owner name, legal description, property class/use, land and improvement values, total assessed/appraised value, exemptions, tax year, and sale/transfer date and amount where available. Do not request owner mailing address, DOB, SSN/tax ID, phone, or email for Prob8's property inventory.
+
+**Oklahoma State Courts Network (OSCN) — probate**
+- Public docket search: https://www.oscn.net/dockets/Search.aspx
+- Probate case codes researched for Oklahoma include `PB`, `PMI`, `PT`, `PC`, `PG`, and `WIL`.
+- The Oklahoma AOC bulk-distribution notice prohibits bulk distribution of all or a significant subset of electronic case information. Public case-by-case search is not bulk permission.
+- **Automation status: bulk ingestion prohibited on OSCN.** Do not automate broad case enumeration or scrape docket results. Pursue a formal AOC-approved data arrangement or another court source with documented commercial bulk rights. Any individually user-requested case lookup is a separate product capability and must not be converted into a background harvesting feed.
+
 ### Indiana
 
 **Indiana Odyssey Public Access (MyCase)**
@@ -75,6 +104,21 @@ A source is not automatically collected just because it is publicly viewable. It
 - **Automation status: paid bulk subscription required.** Confirm current agreement, file schema, probate case-type coverage, sealed-case handling and commercial redistribution terms before enabling.
 
 ### Florida
+
+**Broward County Clerk Commercial Data Access API**
+- API overview: https://www.browardclerk.org/Web2/Services/AboutAPI
+- Technical documentation: https://www.browardclerk.org/Web2/Broward%20Clerk%20Web%20API%20Service%20Technical%20Documentation.pdf
+- Request parameters: https://www.browardclerk.org/Web2/Broward%20Clerk%20Web%20API%20Service%20Technical%20Documentation%20-%20Request%20Parameters.pdf
+- The commercial API explicitly supports Probate (court_type_code=PR), JSON search by filed/created date and disposition date, 200 results per page, and date ranges up to 31 days. Subscription requires accepting terms, a notarized registration form and purchased API units.
+- **Automation status: paid API agreement and purchased units required.** A source-specific worker is implemented but remains disabled until the agreement is approved, BROWARD_PROBATE_API_AUTHORIZED=true, and the API key is supplied. It searches created cases plus dispositions for recurring status updates.
+- Active discovery uses `case_disposition_code=open`; the disposition-date refresh remains unfiltered so case closures/status changes are observed. The documented search result fields include case number, caption, case type, court type, filed date, disposition code/date/status, court location, party type/name and case-detail URIs. Personal party fields are not used as property fields.
+- Optional case enrichment is enabled only when repository variable `BROWARD_PROBATE_FETCH_CASE_DETAILS=true` is deliberately set. It fetches the case summary and `events_and_documents` resources for active cases, stores event dates/descriptions and non-confidential document labels/page counts, and excludes personal contact/mailing fields. The Clerk states electronic document downloads are not available through this API. Case-summary and event-detail requests each consume API units, so keep enrichment disabled until the commercial account has sufficient purchased units.
+- A court case is not automatically a property lead. Candidate creation requires an explicit situs/property address or parcel identifier, or an exact normalized decedent/assessor-owner name match within the same county. Name matches remain review-required candidates, not proof of title or estate ownership.
+
+**Miami-Dade Clerk Monthly Probate Extract**
+- Official file layout: https://www.miami-dadeclerk.com/library/FTP_File_Layouts/FTP_Layout_Family.pdf
+- The Clerk's March 17, 2026 Family Public Access Folder Description documents PRMOESTCCYYMM.txt, a monthly extract of all parties for probate cases filed the previous month. It is caret-delimited text and includes case number, filing date, case type, party type/name, date of death, and party mailing address.
+- **Automation status: commercial account/subscription required.** Party addresses are not necessarily property situs addresses; parcel matching requires assessor/recorder evidence.
 
 **Miami-Dade Clerk Commercial Data Services**
 - Official page: https://www.miamidadeclerk.gov/clerk/commercial-data-services.page
@@ -127,6 +171,7 @@ A portal may let a person search an individual case while explicitly prohibiting
 ## Worker and schedule
 
 - `npm run seed:sources`: apply the fixed source registry migrations and report researched sources; does not search the internet.
+- Broward paid API activation requires source row `authorization_status='approved_contract'`, GitHub Actions secrets `BROWARD_PROBATE_API_KEY` and `BROWARD_PROBATE_API_AUTHORIZED=true`, plus repository variable `BROWARD_PROBATE_INITIAL_START_DATE` for the first historical load. The initial worker checkpoints each 31-day window/page and resumes after interruption.
 - `npm run ingest:initial`: initial acquisition from sources with enabled, authorized adapters.
 - `npm run sync:nationwide -- --tz=ET|CT|MT|PT|ALL`: recurring incremental acquisition from enabled fixed sources.
 - `.github/workflows/probate-source-discovery.yml`: weekly fixed-registry refresh (migration only).
@@ -142,3 +187,44 @@ Raw observations retain source ID, external record ID, original payload, payload
 ## Nationwide coverage status
 
 The nationwide source inventory is a research deliverable, not something to infer from state landing-page links. Each state must be researched for its actual statewide case portal or county-by-county clerk portals, probate case codes, published access rules, search controls, coverage gaps and property-record systems. The source registry must contain those exact endpoints before claiming that a state is connected. The official state-court directory is a starting point for research, not a runtime source: https://www.dcbar.org/for-lawyers/external-resources/legal-links/courts-state-links.
+
+
+## Census county-equivalent directory foundation
+
+Prob8's county-only hydration path uses the official U.S. Census Bureau 2026 National Counties Gazetteer, downloaded as one state file for each of the 50 states and Washington, D.C. The source provides county-equivalent GEOIDs, names, land/water area, and representative internal-point coordinates. It does not provide parcel ownership, situs addresses, assessor values, probate filings, or estate/property matches.
+
+- Official release directory: https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2026_Gazetteer/
+- Files follow the Census `2026_gaz_counties_{state FIPS}.txt` naming pattern.
+- Import validates the state FIPS prefix, five-character GEOID, required columns, coordinate bounds, uniqueness, and presence of all 51 state/DC jurisdictions before any database write.
+- Writes are batched and idempotent into `public.us_county_directory`; rows are updated only when the source-row SHA-256 changes; each row also retains its official source-file URL.
+- Run only after the `DATABASE_URL` secret is configured: `npm run hydrate:us -- --counties-only`.
+- The GitHub Actions workflow is manual and requires an explicit confirmation input. It does not run court searches or enable any courthouse adapter.
+- County-equivalent geography is a directory/index layer. It must never be counted as property inventory, probate cases, leads, or active listings.
+
+
+## County coverage reporting
+
+The Census directory supplies county geography only. Prob8 does not create one adapter per county. The reusable `county_data_coverage` view joins the county directory to the fixed source registry and counts only sources that have an approved authorization status, a configured adapter, and no pause reason. A source with no county assignment counts as statewide/nationwide only when its metadata or documented coverage explicitly says so; null county is not treated as nationwide coverage.
+
+Run `npm run coverage:us` after applying the source schema to produce a county-by-county report and state summaries for enabled probate and assessor sources. This is a coverage audit, not a claim that all counties are currently covered. It deliberately distinguishes the number of counties in the Census directory from counties with an operational probate source, an operational assessor source, or both.
+
+
+### Licensed nationwide assessor enrichment — Regrid API
+
+Prob8 now has a separate Regrid owner-search adapter so nationwide parcel enrichment does not require one custom API integration per county. Regrid documents a US parcel API with owner-name search, county-scoped `path` filtering, a maximum API result limit, and API token authentication. Its API documentation also describes a 10-concurrent / approximately 200-requests-per-minute rate ceiling and record-based billing; Prob8 uses a much more conservative internal default interval and caps each candidate lookup at 25 returned records.
+
+Migration `015_regrid_national_parcel_source.sql` registers exactly one national Regrid source row, not 3,100 county-specific adapters. It remains `agreement_required` and has `targeted_lookup.enabled=false` until a signed/approved commercial agreement, `REGRID_API_TOKEN`, and a reviewed `source_metadata.targeted_lookup` configuration (`enabled=true`, `reviewed=true`, `automation_permitted=true`, HTTPS permission-evidence URL) are supplied. Prob8 resolves each candidate's county path from Regrid's national Verse metadata endpoint, which publishes county/state/path metadata without a parcel-record charge; no hand-maintained county path table is required. The API owner endpoint prefix-matches names, so Prob8 normalizes and exact-validates every returned owner before storing it. Results are audited and passed through the same assessor-to-probate evidence matcher as the existing adapters.
+
+This is a parcel-data integration, not a probate-case feed. It does not create or discover probate cases. It does not grant permission to harvest every owner in a county. Each lookup is candidate-driven and must remain within the signed API plan's permitted use, volume, retention and display terms. Regrid API results are billed by returned parcel records, so the 25-record cap is also a cost-control measure. Identical candidate lookups reuse stored results for up to 30 days, matching the provider's documented parcel-data cache window. No Regrid contract, token, source activation, or production lookup is assumed by this code.
+
+
+## Licensed national probate file feeds
+
+Prob8 now includes a generic CSV/JSONL importer for a licensed national or multi-state probate data feed. This is the integration path for a provider that delivers county/state/national files instead of exposing a documented API. It avoids writing one court scraper per county and uses a reviewed field map to normalize each provider's schema into Prob8's existing probate-event and candidate model.
+
+- Register the provider source with `adapter_key=licensed_probate_csv`, `source_kind=probate_docket` (or `estate_notice`), and `authorization_status=approved_contract`.
+- Configure `source_metadata.feed_mapping` with `enabled=true`, `reviewed=true`, `automation_permitted=true`, an HTTPS `permission_evidence` URL, and source column names for `state`, `county`, `case_number`, `decedent_name`, and `case_status`. Optional mappings include filing date, explicit property/situs address, parcel/APN, source URL, and stable external ID. Set `max_records_per_run` to the reviewed contract limit.
+- Store the feed file locally in the ingestion worker and run `npm run ingest:licensed-probate -- --source=<source-id> --file=<path> [--format=csv|jsonl]`. CSV is the default; JSONL is also supported. Each import is capped at 250 MB per file and 250,000 records unless a lower reviewed mapping limit is configured. Large deliveries should be chunked by the provider's delivery format.
+- Records are sanitized before persistence. DOB, SSN/tax IDs, contact details, generic addresses and party mailing addresses are not copied into the property inventory. Only active cases are promoted, and a property candidate is created only when the feed contains an explicit property/situs address or parcel identifier. Source observations are idempotent and each import is audited with a file hash and run metrics.
+
+Potential national feed counterparties identified in public research include EIS Management (which describes a National Estate Database compiled from probate searches in 3,141 U.S. counties), DCM Services / Probate Finder (which advertises 10.2 million estate records across 3,400+ probate courts), and The Warren Group (which advertises bulk probate/pre-probate/divorce data delivery at county, state, or national level with weekly updates). These are vendor claims and procurement leads—not confirmed Prob8 data licenses, APIs, or rights to redistribute records. Obtain a sample schema, coverage/freshness specification, permitted commercial use, downstream display/redistribution rights, and recurring delivery agreement before enabling any source.

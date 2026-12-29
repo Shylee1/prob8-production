@@ -13,12 +13,15 @@
     "test": "tsx --test src/utils/*.test.ts src/server/*.test.ts",
     "hydrate:us": "tsx src/server/hydrateUsCli.ts",
     "sync:courthouse": "tsx src/server/courthouseSyncCli.ts",
+    "lookup:probate-candidate": "tsx src/server/lookupProbateCandidateCli.ts",
     "sync:android": "npx cap sync android",
     "build:android": "npm run build && npx cap sync android",
     "test:unit": "tsx --test src/utils/*.test.ts",
     "ingest:initial": "tsx src/server/nationwideSourceDiscoveryCli.ts --initial --max=1000",
     "seed:sources": "tsx src/server/nationwideSourceDiscoveryCli.ts --seed-sources",
-    "sync:nationwide": "tsx src/server/nationwideSourceDiscoveryCli.ts --max=250"
+    "sync:nationwide": "tsx src/server/nationwideSourceDiscoveryCli.ts --max=250",
+    "coverage:us": "tsx src/server/nationwideCountyCoverageCli.ts",
+    "ingest:licensed-probate": "tsx src/server/licensedProbateFeedImportCli.ts"
   },
   "dependencies": {
     "@fontsource/dm-sans": "^5.3.1",

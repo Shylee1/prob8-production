@@ -9,6 +9,11 @@ export async function applyNationwideSourceSchema():Promise<void>{
     '../../supabase/migrations/008_verified_state_access_sources.sql',
     '../../supabase/migrations/009_probate_bulk_access_programs.sql',
     '../../supabase/migrations/010_lock_down_source_registry.sql',
+    '../../supabase/migrations/011_authorized_florida_probate_sources.sql',
+    '../../supabase/migrations/012_us_county_directory.sql',
+    '../../supabase/migrations/013_source_targeted_assessor_lookups.sql',
+    '../../supabase/migrations/014_county_data_coverage.sql',
+    '../../supabase/migrations/015_regrid_national_parcel_source.sql',
   ]) {
     const sql=await readFile(new URL(migration,import.meta.url),'utf8');
     const result=await queryPg(sql);

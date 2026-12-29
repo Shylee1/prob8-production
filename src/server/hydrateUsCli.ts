@@ -10,6 +10,8 @@ import {
   getAdapterAuditSummary,
 } from './probateAdapters.ts';
 import { isPostgresConfigured } from './postgresPool.ts';
+import { applyNationwideSourceSchema } from './applyNationwideSourceSchema.ts';
+import { fetchCensusCountyDirectory, upsertCensusCountyDirectory } from './censusCountyDirectory.ts';
 import {
   MAX_SEED_CHUNK_BYTES,
   ensureSeededFromRepoChunks,
@@ -31,6 +33,7 @@ import {
 async function main() {
   const args = process.argv.slice(2);
   const dryRun = args.includes('--dry-run');
+  const countiesOnly = args.includes('--counties-only');
   const writeChunks = args.includes('--write-chunks') || dryRun;
   const forceHydrate = args.includes('--force-hydrate');
   const outArg = args.find((a) => a.startsWith('--out-dir='));
@@ -38,6 +41,7 @@ async function main() {
 
   const audit = getAdapterAuditSummary();
   const portals = buildBaselineCountyPortalRegistry();
+  const counties = await fetchCensusCountyDirectory();
 
   console.log(
     JSON.stringify({
@@ -54,6 +58,9 @@ async function main() {
       portalFeeUsd: audit.portalFeeUsd,
       autoSkipTraceOnIngestion: AUTO_SKIP_TRACE_ON_INGESTION,
       maxChunkBytes: MAX_SEED_CHUNK_BYTES,
+      censusCountyDirectoryRecords: counties.length,
+      censusCountyDirectoryYear: 2026,
+      countiesOnly,
     })
   );
 
@@ -93,9 +100,15 @@ async function main() {
   }
 
   if (dryRun) {
-    console.log(JSON.stringify({ event: 'hydrate_us_dry_run_complete', portalsPrepared: portals.length }));
+    console.log(JSON.stringify({ event: 'hydrate_us_dry_run_complete', portalsPrepared: portals.length, censusCountyDirectoryRecords: counties.length }));
     return;
   }
+
+  if (!isPostgresConfigured()) throw new Error('DATABASE_URL is required for nationwide hydration.');
+  await applyNationwideSourceSchema();
+  const countyPersistence = await upsertCensusCountyDirectory(counties);
+  console.log(JSON.stringify({ event: 'census_county_directory_persisted', ...countyPersistence, sourceYear: 2026 }));
+  if (countiesOnly) return;
 
   const store = new Prob8PersistenceStore();
 

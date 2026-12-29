@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { collectApprovedSocrataSource, collectApprovedArcgisSource } from './nationwideSourceDiscovery.ts';
 import { queryPg, isPostgresConfigured } from './postgresPool.ts';
 import { applyNationwideSourceSchema } from './applyNationwideSourceSchema.ts';
+import { runBrowardProbateCollector } from './browardProbateCollector.ts';
 
 async function main(){
   if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
@@ -17,10 +18,11 @@ async function main(){
   const mode=args.includes('--initial')?'initial':'incremental';
   const max=Math.max(1,Math.min(1000,Number(args.find(a=>a.startsWith('--max='))?.split('=')[1]||100)));
   const tz=(args.find(a=>a.startsWith('--tz='))?.split('=')[1]||'ALL').toUpperCase();
-  const sources=await queryPg(`SELECT id,provider FROM public.data_sources
-    WHERE provider IN ('socrata','arcgis_hub')
-      AND adapter_key IN ('socrata_soda','arcgis_feature_service')
-      AND authorization_status='approved_open_license'
+  await queryPg(`UPDATE public.data_sources SET adapter_key=CASE provider WHEN 'socrata' THEN 'socrata_soda' WHEN 'arcgis_hub' THEN 'arcgis_feature_service' ELSE adapter_key END WHERE adapter_key IS NULL AND authorization_status='approved_open_license' AND provider IN ('socrata','arcgis_hub') AND license_url IS NOT NULL AND NULLIF(trim(license_name),'') IS NOT NULL`);
+  const sources=await queryPg(`SELECT id,provider,adapter_key FROM public.data_sources
+    WHERE provider IN ('socrata','arcgis_hub','court_portal')
+      AND adapter_key IN ('socrata_soda','arcgis_feature_service','broward_clerk_api')
+      AND authorization_status IN ('approved_open_license','approved_contract')
       AND source_kind<>'unknown'
       AND ($2='ALL' OR jurisdiction_timezone=$2 OR ($2='ET' AND jurisdiction_timezone IS NULL))
     ORDER BY last_success_at NULLS FIRST, discovered_at ASC LIMIT $1`,[max,tz]);
@@ -29,12 +31,22 @@ async function main(){
   const results=[];
   for(const row of sources.rows){
     try{
-      const collect=row.adapter_key==='arcgis_feature_service'?collectApprovedArcgisSource:collectApprovedSocrataSource;
-      results.push({sourceId:row.id,provider:row.provider,...await collect(row.id,mode)});
+      if(row.adapter_key==='broward_clerk_api'){
+        results.push({sourceId:row.id,provider:row.provider,...await runBrowardProbateCollector(mode)});
+      }else{
+        const collect=row.adapter_key==='arcgis_feature_service'?collectApprovedArcgisSource:collectApprovedSocrataSource;
+        results.push({sourceId:row.id,provider:row.provider,...await collect(row.id,mode)});
+      }
     }catch(error){
       results.push({sourceId:row.id,provider:row.provider,error:error instanceof Error?error.message:String(error)});
     }
   }
-  console.log(JSON.stringify({event:'nationwide_public_data_collection_complete',mode,sourcesAttempted:sources.rows.length,results}));
+  const failures=results.filter((result:any)=>Boolean(result.error));
+  console.log(JSON.stringify({
+    event:failures.length?'nationwide_public_data_collection_partial':'nationwide_public_data_collection_complete',
+    mode,sourcesAttempted:sources.rows.length,sourcesSucceeded:results.length-failures.length,
+    sourcesFailed:failures.length,results
+  }));
+  if(failures.length) process.exitCode=1;
 }
 main().catch(error=>{console.error('[nationwide-source-worker]',error instanceof Error?error.message:String(error));process.exit(1);});
