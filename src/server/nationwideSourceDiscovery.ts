@@ -200,10 +200,10 @@ export function extractParcelOwnerName(record: Record<string, unknown>): string 
   return fieldValue(record,/^(?:owner|owner_name|ownername|own_name|own_name1|own_name_1|ownr_name|taxpayer_name)$/i);
 }
 export function normalizeOwnerNameForMatch(value: string): string {
-  let name=value.normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').trim();
+  let name=value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').trim();
   const parts=name.split(',').map(part=>part.trim()).filter(Boolean);
   if(parts.length>1) name=[...parts.slice(1),parts[0]].join(' ');
-  name=name.replace(/^(?:IN RE\\s+)?ESTATE OF[:\\s]*/i,'').replace(/\\b(?:ESTATE|DECEASED)\\b/gi,' ');
+  name=name.replace(/^(?:IN RE\s+)?ESTATE OF[:\s]*/i,'').replace(/\b(?:ESTATE|DECEASED)\b/gi,' ');
   return name.toUpperCase().replace(/[^A-Z0-9]/g,'');
 }
 
