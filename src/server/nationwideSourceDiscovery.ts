@@ -166,6 +166,25 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
   return {queries:queryCount,candidates:found.size,insertedOrUpdated,byKind};
 }
 
+const PRIVATE_CONTACT_FIELD = /(?:^|_)(?:date_of_birth|dob|ssn|social_security_number|email|phone|telephone|mobile|fax)(?:$|_)/i;
+const PRIVATE_MAILING_FIELD = /^(?:mailing_address|mailing_addr|mail_addr\\d*|owner_address|owner_mail(?:ing)?_address|own_addr\\d*|party_address|decedent_address|heir_address|executor_address|administrator_address|attorney_address|personal_representative_address)$/i;
+
+export function sanitizePublicRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const safe: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (PRIVATE_CONTACT_FIELD.test(key) || PRIVATE_MAILING_FIELD.test(key)) continue;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      safe[key] = sanitizePublicRecord(value as Record<string, unknown>);
+    } else if (Array.isArray(value)) {
+      safe[key] = value.map((item) => item && typeof item === 'object' && !Array.isArray(item)
+        ? sanitizePublicRecord(item as Record<string, unknown>) : item);
+    } else {
+      safe[key] = value;
+    }
+  }
+  return safe;
+}
+
 function fieldValue(row:any, pattern:RegExp): string {
   if(!row||typeof row!=='object') return '';
   const entry=Object.entries(row).find(([key,value])=>pattern.test(key.toLowerCase()) && value!==null && value!==undefined && String(value).trim()!=='');
@@ -314,16 +333,17 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
       pages++;received+=rows.length;
       for(let i=0;i<rows.length;i++){
         const row=rows[i];if(!row||typeof row!=='object'){rejected++;continue;}
-        const externalId=socrataRecordId(row,offset+i);const hash=digest(row);
+        const safeRow=sanitizePublicRecord(row as Record<string,unknown>);
+        const externalId=socrataRecordId(safeRow,offset+i);const hash=digest(safeRow);
         const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
         if(!prior) throw new Error('Database query did not return observation state.');
         await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
           VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
           ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
-          [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(row),hash]);
+          [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
         if(prior.rowCount===0) inserted++; else if(prior.rows[0].payload_sha256===hash) unchanged++; else updated++;
-        await persistProbateEvent(source,row,externalId);
-        await persistAssessorMatch(source,row,externalId);
+        await persistProbateEvent(source,safeRow,externalId);
+        await persistAssessorMatch(source,safeRow,externalId);
       }
       if(rows.length<PAGE_SIZE) break;
       offset+=rows.length;
@@ -421,9 +441,10 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
         for(let i=0;i<features.length;i++){
           const feature=features[i];const attrs=feature?.attributes;
           if(!attrs||typeof attrs!=='object'){rejected++;continue;}
-          const externalId=String(attrs.OBJECTID??attrs.objectid??attrs.FID??batch[i]??'');
+          const safeAttrs=sanitizePublicRecord(attrs as Record<string,unknown>);
+          const externalId=String(safeAttrs.OBJECTID??safeAttrs.objectid??safeAttrs.FID??batch[i]??'');
           if(!externalId){rejected++;continue;}
-          const payload={attributes:attrs,geometry:feature.geometry??null,layerId:layer.id,layerName:layer.name??''};
+          const payload={attributes:safeAttrs,geometry:feature.geometry??null,layerId:layer.id,layerName:layer.name??''};
           const hash=digest(payload);
           const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,`${layer.id}:${externalId}`]);
           if(!prior) throw new Error('Database query did not return observation state.');
