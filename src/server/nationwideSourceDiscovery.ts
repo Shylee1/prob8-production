@@ -215,13 +215,13 @@ export function normalizeCountyNameForMatch(value: string): string {
 }
 
 type ActiveProbateOwner = { case_number: string; county_name: string; subject_name: string | null; event_type: string | null };
-type ActiveProbateOwnerIndex = Map<string, ActiveProbateOwner[]>;
+export type ActiveProbateOwnerIndex = Map<string, ActiveProbateOwner[]>;
 
 export function buildProbateOwnerMatchKey(state: string, county: string, ownerName: string): string {
   return `${state.toUpperCase()}|${normalizeCountyNameForMatch(county)}|${normalizeOwnerNameForMatch(ownerName)}`;
 }
 
-async function loadActiveProbateOwnerIndex(source: any): Promise<ActiveProbateOwnerIndex> {
+export async function loadActiveProbateOwnerIndex(source: any): Promise<ActiveProbateOwnerIndex> {
   const state=String(source.jurisdiction_state||'').toUpperCase();
   if(!/^[A-Z]{2}$/.test(state)) return new Map();
   const county=normalizeCountyNameForMatch(String(source.jurisdiction_county||''));
@@ -288,7 +288,7 @@ async function persistProbateEvent(source:any, record:any, externalId:string):Pr
       [candidateId,state,county,caseNumber,decedent,eventDate,address,apn,status,JSON.stringify({sourceId:source.id,externalId,sourceUrl,record})]);
   }
 }
-async function persistAssessorMatch(source:any, record:any, externalId:string, ownerIndex:ActiveProbateOwnerIndex):Promise<void>{
+export async function persistAssessorMatch(source:any, record:any, externalId:string, ownerIndex:ActiveProbateOwnerIndex):Promise<void>{
   if(!['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind))) return;
   const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
   const county=normalizeCountyNameForMatch(fieldValue(record,/^(county|county_name|court_county)$/)||String(source.jurisdiction_county||''));
@@ -423,7 +423,12 @@ export async function lookupProbateCandidateOnAssessor(sourceId:string,candidate
   const provider=result?.rows[0]?.provider;
   if(provider==='socrata') return lookupProbateCandidateOnSocrataAssessor(sourceId,candidateId);
   if(provider==='arcgis_hub') return lookupProbateCandidateOnArcgisAssessor(sourceId,candidateId);
-  throw new Error('Targeted assessor lookup supports only reviewed Socrata and ArcGIS Feature Service sources.');
+  const source=await queryPg('SELECT adapter_key FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(provider==='other' && source?.rows[0]?.adapter_key==='regrid_api') {
+    const adapter=await import('./regridAssessorLookup.ts');
+    return adapter.lookupProbateCandidateOnRegridAssessor(sourceId,candidateId);
+  }
+  throw new Error('Targeted assessor lookup supports reviewed Socrata, ArcGIS Feature Service, and licensed Regrid sources.');
 }
 
 /**
