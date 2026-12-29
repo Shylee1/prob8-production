@@ -349,6 +349,7 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
   if(source.provider!=='socrata') throw new Error('This collector only accepts Socrata sources.');
   if(mode==='incremental' && !source.last_success_at) throw new Error('Socrata incremental sync requires a completed initial ingestion first.');
   if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by its explicit open-license evidence.');
+  const ownerIndex=['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind)) ? await loadActiveProbateOwnerIndex(source) : new Map<string,ActiveProbateOwner[]>();
   const run = await queryPg(`INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id`,[sourceId,mode]);
   if(!run) throw new Error('Could not create source ingestion run.');
   const runId=run.rows[0].id;
@@ -371,7 +372,7 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
           [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
         if(prior.rowCount===0) inserted++; else if(prior.rows[0].payload_sha256===hash) unchanged++; else updated++;
         await persistProbateEvent(source,safeRow,externalId);
-        await persistAssessorMatch(source,safeRow,externalId);
+        await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
       }
       if(rows.length<PAGE_SIZE) break;
       offset+=rows.length;
@@ -468,7 +469,7 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
             [sourceId,`${layer.id}:${externalId}`,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(payload),hash]);
           if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
           await persistProbateEvent(source,payload.attributes,`${layer.id}:${externalId}`);
-          await persistAssessorMatch(source,payload.attributes,`${layer.id}:${externalId}`);
+          await persistAssessorMatch(source,payload.attributes,`${layer.id}:${externalId}`,ownerIndex);
         }
         await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,JSON.stringify({layerIndex,offset:offset+batch.length})]);
         await wait(2000);
