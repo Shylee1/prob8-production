@@ -220,7 +220,16 @@ export async function lookupProbateCandidateOnRegridAssessor(
   let rejected = 0;
   try {
     const interval = Math.min(60_000, Math.max(5_000, Number(metadata.internal_min_interval_ms) || 10_000));
-    await wait(interval);
+    // Reserve a source-wide slot atomically so parallel candidate lookups cannot
+    // multiply the configured rate. The source row is the shared scheduler.
+    const slot = await queryPg(
+      "UPDATE public.data_sources SET next_eligible_at = " +
+      "GREATEST(COALESCE(next_eligible_at, now()), now()) + ($2::integer * interval '1 millisecond') " +
+      "WHERE id=$1 RETURNING GREATEST(0, CEIL(EXTRACT(EPOCH FROM (next_eligible_at-now()))*1000))::integer AS wait_ms",
+      [sourceId, interval]
+    );
+    if (!slot) throw new Error('Could not reserve the Regrid API request slot.');
+    await wait(Math.max(interval, Number(slot.rows[0]?.wait_ms) || interval));
     const url = buildRegridOwnerLookupUrl(
       String(source.api_url || API_URL),
       ownerQuery,
@@ -293,10 +302,17 @@ export async function lookupProbateCandidateOnRegridAssessor(
     return { pages: 1, received, inserted, updated, unchanged, rejected };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const paused = message.startsWith('SOURCE_PAUSE:');
+    if (paused) {
+      await queryPg(
+        "UPDATE public.data_sources SET paused_reason=$2,next_eligible_at=NULL WHERE id=$1",
+        [sourceId, message.slice(0, 500)]
+      );
+    }
     await queryPg(
-      "UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='failed'," +
+      "UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status=$8," +
       "records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6,error_message=$7 WHERE id=$1",
-      [runId, received, inserted, updated, unchanged, rejected, message]
+      [runId, received, inserted, updated, unchanged, rejected, message, paused ? 'paused' : 'failed']
     );
     throw error;
   }
