@@ -107,7 +107,7 @@ async function discoverSocrata(query: string): Promise<Candidate[]> {
   const json = await getJson(url.toString());
   return (json.results || []).map((x:any)=>socrataCandidate(x,query)).filter(Boolean) as Candidate[];
 }
-function jurisdiction(title: string, publisher: string, query = ''): {state:string|null; county:string|null} {
+export function inferSourceJurisdiction(title: string, publisher: string, query = ''): {state:string|null; county:string|null} {
   const text = `${title} ${publisher} ${query}`;
   const states: Record<string,string> = {Alabama:'AL',Alaska:'AK',Arizona:'AZ',Arkansas:'AR',California:'CA',Colorado:'CO',Connecticut:'CT',Delaware:'DE',Florida:'FL',Georgia:'GA',Hawaii:'HI',Idaho:'ID',Illinois:'IL',Indiana:'IN',Iowa:'IA',Kansas:'KS',Kentucky:'KY',Louisiana:'LA',Maine:'ME',Maryland:'MD',Massachusetts:'MA',Michigan:'MI',Minnesota:'MN',Mississippi:'MS',Missouri:'MO',Montana:'MT',Nebraska:'NE',Nevada:'NV', 'New Hampshire':'NH','New Jersey':'NJ','New Mexico':'NM','New York':'NY','North Carolina':'NC','North Dakota':'ND',Ohio:'OH',Oklahoma:'OK',Oregon:'OR',Pennsylvania:'PA','Rhode Island':'RI','South Carolina':'SC','South Dakota':'SD',Tennessee:'TN',Texas:'TX',Utah:'UT',Vermont:'VT',Virginia:'VA',Washington:'WA','West Virginia':'WV',Wisconsin:'WI',Wyoming:'WY'};
   for (const [name,code] of Object.entries(states)) if (new RegExp(`\\b${name}\\b`,'i').test(text)) return {state:code,county:null};
@@ -130,7 +130,7 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
       for (const provider of ['arcgis_hub','socrata'] as const) {
         const items = provider === 'arcgis_hub' ? await discoverArcgis(q) : await discoverSocrata(q);
         for (const item of items) {
-          const j = jurisdiction(item.title,item.publisher);
+          const j = inferSourceJurisdiction(item.title,item.publisher,item.discoveryQuery);
           if (j.state && j.state !== state.code) continue;
           found.set(`${item.provider}:${item.domain}:${item.externalId}`,item);
         }
@@ -142,7 +142,7 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
   const byKind: Record<string,number> = {};
   let insertedOrUpdated = 0;
   for (const item of found.values()) {
-    const j = jurisdiction(item.title,item.publisher);
+    const j = inferSourceJurisdiction(item.title,item.publisher,item.discoveryQuery);
     const stateMeta = US_STATES.find(st => st.code === j.state);
     const countyMatch = (String(item.title) + ' ' + String(item.publisher)).match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+County\b/i);
 
