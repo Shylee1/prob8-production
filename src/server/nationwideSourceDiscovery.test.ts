@@ -45,6 +45,7 @@ describe('nationwide source discovery primitives',()=>{
     assert.equal(url.hostname,'api.browardclerk.org');
     assert.equal(url.pathname,'/api/case/PRC850005056/events_and_documents.json');
     assert.equal(url.searchParams.get('auth_key'),'test-key');
+    assert.equal(new URL(buildBrowardCaseDetailUrl('/case/PRC850005056/events','test-key')).pathname,'/api/case/PRC850005056/events.json');
     assert.throws(()=>buildBrowardCaseDetailUrl('https://attacker.example/case','test-key'),/outside the documented case resources/);
   });
 
