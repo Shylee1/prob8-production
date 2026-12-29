@@ -225,7 +225,9 @@ async function loadActiveProbateOwnerIndex(source: any): Promise<ActiveProbateOw
   const result=await queryPg<ActiveProbateOwner>(
     `SELECT DISTINCT ON (case_number,county_name) case_number,county_name,subject_name,event_type
      FROM public.probate_case_events
-     WHERE state_code=$1 AND ($2='' OR lower(regexp_replace(county_name,'[[:space:]]+county
+     WHERE state_code=$1
+       AND ($2='' OR lower(regexp_replace(county_name,'[[:space:]]+county$','','i'))=$2)
+       AND event_type NOT LIKE 'DOCKET_EVENT:%'
      ORDER BY case_number,county_name,event_date DESC NULLS LAST`,
     [state,county]
   );
