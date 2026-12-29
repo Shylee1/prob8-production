@@ -17,6 +17,9 @@ export interface CountyCoverageSummary {
   assessorCovered: number;
   bothCovered: number;
   neitherCovered: number;
+  probateCoveragePct: number;
+  assessorCoveragePct: number;
+  bothCoveragePct: number;
   enabledProbateSources: number;
   enabledAssessorSources: number;
   byState: Array<{ stateCode: string; stateName: string; counties: number; probateCovered: number; assessorCovered: number; bothCovered: number }>;
@@ -46,6 +49,9 @@ export function summarizeCountyCoverage(rows: CountyCoverageRow[]): CountyCovera
   return {
     counties: rows.length, probateCovered, assessorCovered, bothCovered,
     neitherCovered: rows.length - new Set(rows.filter(r => Number(r.enabled_probate_sources) > 0 || Number(r.enabled_assessor_sources) > 0).map(r => r.geoid)).size,
+    probateCoveragePct: rows.length ? Number((probateCovered / rows.length * 100).toFixed(2)) : 0,
+    assessorCoveragePct: rows.length ? Number((assessorCovered / rows.length * 100).toFixed(2)) : 0,
+    bothCoveragePct: rows.length ? Number((bothCovered / rows.length * 100).toFixed(2)) : 0,
     enabledProbateSources, enabledAssessorSources,
     byState: [...states.values()].sort((a,b) => a.stateCode.localeCompare(b.stateCode)),
   };
