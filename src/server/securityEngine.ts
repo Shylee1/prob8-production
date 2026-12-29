@@ -172,7 +172,7 @@ export class SecurityAndAuditEngine {
   }
 
   // --- Short-lived rotating HMAC session tokens + hashed refresh tokens (SOC 2 Access Control) ---
-  issueSessionToken(params: {
+  async issueSessionToken(params: {
     userId: string;
     email: string;
     role: 'admin' | 'member';

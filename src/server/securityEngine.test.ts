@@ -75,3 +75,31 @@ test('Immutable audit logs and error telemetry capture events cleanly', async ()
   assert.equal(errors.length, 1);
   assert.equal(errors[0].errorMessage, 'Viewport render test error');
 });
+
+test('Session signing keys are unpredictable when no shared secret is configured', async () => {
+  const first = new SecurityAndAuditEngine();
+  const second = new SecurityAndAuditEngine();
+  const issued = await first.issueSessionToken({
+    userId: 'u-random',
+    email: 'random@prob8.app',
+    role: 'member',
+    ipAddress: '127.0.0.1',
+    userAgent: 'TestAgent/1.0',
+  });
+  assert.equal(second.verifySessionToken(issued.token), null);
+});
+
+test('Refresh tokens are single-use and cannot be replayed', async () => {
+  const sec = new SecurityAndAuditEngine('test-secret-key-123');
+  const issued = await sec.issueSessionToken({
+    userId: 'u-refresh',
+    email: 'refresh@prob8.app',
+    role: 'member',
+    ipAddress: '127.0.0.1',
+    userAgent: 'TestAgent/1.0',
+  });
+  const rotated = await sec.rotateRefreshToken(issued.refreshToken, '127.0.0.1', 'TestAgent/1.0');
+  assert.ok(rotated);
+  assert.equal(await sec.rotateRefreshToken(issued.refreshToken, '127.0.0.1', 'TestAgent/1.0'), null);
+  assert.ok(sec.verifySessionToken(rotated.token));
+});
