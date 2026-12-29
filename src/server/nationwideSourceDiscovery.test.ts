@@ -7,7 +7,7 @@ import { buildBrowardDateWindows, buildBrowardSearchUrl, sanitizeBrowardRecord }
 describe('nationwide source discovery primitives',()=>{
   it('matches assessor owners by name and excludes closed or unknown probate cases',()=>{
     assert.equal(extractParcelOwnerName({OWN_NAME:'JANE Q SAMPLE'}),'JANE Q SAMPLE');
-    assert.equal(isActiveProbateStatus('Open'),'true'.replace('true','true')==='true');
+    assert.equal(isActiveProbateStatus('Open'),true);
     assert.equal(isActiveProbateStatus('Petition Filed'),true);
     assert.equal(isActiveProbateStatus('Pending'),true);
     assert.equal(isActiveProbateStatus('Disposed'),false);
