@@ -153,6 +153,17 @@ export async function lookupProbateCandidateOnRegridAssessor(
     ownerName: normalizeOwnerNameForMatch(String(candidate.decedent_name)),
     countyPath,
   });
+  // Regrid permits parcel-response caching for up to 30 days. Reuse the audited
+  // result instead of paying again for an identical candidate lookup in that window.
+  const cachedRun = await queryPg(
+    "SELECT id FROM public.source_targeted_lookup_runs WHERE source_id=$1 AND candidate_id=$2 " +
+    "AND query_sha256=$3 AND status='completed' AND started_at >= now() - interval '30 days' " +
+    "ORDER BY started_at DESC LIMIT 1",
+    [sourceId, candidateId, queryHash]
+  );
+  if (cachedRun?.rows.length) {
+    return { pages: 0, received: 0, inserted: 0, updated: 0, unchanged: 0, rejected: 0, cached: true };
+  }
   const audit = await queryPg(
     "INSERT INTO public.source_targeted_lookup_runs(source_id,candidate_id,query_sha256,status) " +
     "VALUES($1,$2,$3,'running') RETURNING id",
