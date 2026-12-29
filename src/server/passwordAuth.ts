@@ -88,9 +88,16 @@ export function consumeRecoveryCode(
   storedHashes: string[]
 ): { matched: boolean; remainingHashes: string[] } {
   const candidateHash = hashRecoveryCode(suppliedCode);
-  const idx = storedHashes.findIndex((h) => {
-    if (h.length !== candidateHash.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(h, 'utf8'), Buffer.from(candidateHash, 'utf8'));
+  const candidateBuffer = Buffer.from(candidateHash, 'utf8');
+  let idx = -1;
+  // Compare every stored recovery hash; do not reveal the matching slot by early exit.
+  storedHashes.forEach((storedHash, index) => {
+    const storedBuffer = Buffer.from(storedHash, 'utf8');
+    const fixedLengthBuffer = Buffer.alloc(candidateBuffer.length);
+    storedBuffer.copy(fixedLengthBuffer, 0, 0, candidateBuffer.length);
+    const matches = crypto.timingSafeEqual(fixedLengthBuffer, candidateBuffer) &&
+      storedBuffer.length === candidateBuffer.length;
+    if (matches && idx === -1) idx = index;
   });
   if (idx === -1) return { matched: false, remainingHashes: storedHashes };
   return {

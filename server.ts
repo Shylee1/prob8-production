@@ -703,7 +703,7 @@ export function createProb8App(): Express {
       lockedPlanPrice: 0,
     });
 
-    const issued = securityEngine.issueSessionToken({
+    const issued = await securityEngine.issueSessionToken({
       userId: updated.id,
       email: updated.email,
       role: 'admin',
@@ -812,7 +812,7 @@ export function createProb8App(): Express {
       userAgent: String(req.headers['user-agent'] || ''),
     });
 
-    const issued = securityEngine.issueSessionToken({
+    const issued = await securityEngine.issueSessionToken({
       userId: created.id,
       email: created.email,
       role: 'member',
@@ -897,7 +897,7 @@ export function createProb8App(): Express {
     const isFounder = cleanEmail === FOUNDER_ADMIN_EMAIL || Boolean(user.isAdmin);
     const role: 'admin' | 'member' = isFounder ? 'admin' : 'member';
     const scope = portalScope === 'affiliate' ? 'affiliate' : isFounder ? 'admin' : 'investor';
-    const issued = securityEngine.issueSessionToken({
+    const issued = await securityEngine.issueSessionToken({
       userId: user.id,
       email: user.email,
       role,
@@ -962,7 +962,7 @@ export function createProb8App(): Express {
     }
 
     const isFounder = cleanEmail === FOUNDER_ADMIN_EMAIL || Boolean(user.isAdmin);
-    const issued = securityEngine.issueSessionToken({
+    const issued = await securityEngine.issueSessionToken({
       userId: user.id,
       email: user.email,
       role: isFounder ? 'admin' : 'member',
@@ -1006,7 +1006,7 @@ export function createProb8App(): Express {
   app.post('/api/auth/logout', async (req: Request, res: Response) => {
     const session = await getVerifiedSession(req);
     if (session) {
-      securityEngine.revokeSession(session.email, session.sessionId);
+      await securityEngine.revokeSession(session.email, session.sessionId);
       securityEngine.appendAuditLog({
         actorEmail: session.email,
         actorRole: session.role,
@@ -1083,7 +1083,7 @@ export function createProb8App(): Express {
       return;
     }
     const sid = sanitizeText(req.params.sessionId || '', 64);
-    const revoked = securityEngine.revokeSession(session.email, sid);
+    const revoked = await securityEngine.revokeSession(session.email, sid);
     securityEngine.appendAuditLog({
       actorEmail: session.email,
       actorRole: session.role,

@@ -2222,7 +2222,7 @@ export class Prob8PersistenceStore {
     latencyMs: number;
   }): Promise<void> {
     const rec = {
-      id: toDeterministicUuid(`search:${ev.queryText}:${Date.now()}:${Math.random()}`),
+      id: toDeterministicUuid(`search:${ev.queryText}:${Date.now()}:${crypto.randomUUID()}`),
       ...ev,
       createdAt: new Date().toISOString(),
     };
@@ -2298,7 +2298,7 @@ export class Prob8PersistenceStore {
     if (params.attribution) {
       const a = params.attribution;
       const rec = {
-        id: toDeterministicUuid(`attr:${a.referralCode}:${a.eventType}:${Date.now()}:${Math.random()}`),
+        id: toDeterministicUuid(`attr:${a.referralCode}:${a.eventType}:${Date.now()}:${crypto.randomUUID()}`),
         affiliateId: a.affiliateId,
         referralCode: a.referralCode,
         eventType: a.eventType,
@@ -2518,7 +2518,7 @@ export class Prob8PersistenceStore {
     }
     if (params.email) {
       const em = {
-        id: toDeterministicUuid(`mail:${params.email.recipientEmail}:${Date.now()}:${Math.random()}`),
+        id: toDeterministicUuid(`mail:${params.email.recipientEmail}:${Date.now()}:${crypto.randomUUID()}`),
         ...params.email,
         status: 'queued',
         createdAt: new Date().toISOString(),
@@ -2732,7 +2732,7 @@ export class Prob8PersistenceStore {
     category: string;
   }): Promise<{ id: string; recipientEmail: string; subject: string; textBody: string; category: string; status: string; createdAt: string }> {
     const em = {
-      id: toDeterministicUuid(`mail:${entry.recipientEmail}:${Date.now()}:${Math.random()}`),
+      id: toDeterministicUuid(`mail:${entry.recipientEmail}:${Date.now()}:${crypto.randomUUID()}`),
       recipientEmail: entry.recipientEmail.toLowerCase(),
       subject: entry.subject,
       textBody: entry.textBody,

@@ -31,8 +31,44 @@ jobs:
 
       - name: Reconcile the stale lockfile against package.json
         run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Preserve reconciled lockfile for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: reconciled-package-lock-${{ github.sha }}
+          path: package-lock.json
+          retention-days: 14
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
+
+      - name: Dependency vulnerability report
+        run: |
+          npm audit --json > npm-audit.json || true
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const report = JSON.parse(fs.readFileSync("npm-audit.json", "utf8"));
+            const counts = report.metadata?.vulnerabilities || {};
+            const total = Number(counts.total ?? ["critical","high","moderate","low","info"].reduce((sum, level) => sum + (Number(counts[level]) || 0), 0));
+            const summary = [
+              "## npm dependency audit",
+              "",
+              "| Severity | Count |",
+              "|---|---:|",
+              ...["critical","high","moderate","low","info"].map(level => `| ${level} | ${counts[level] || 0} |`),
+              "",
+              `Total advisories: **${total}**`
+            ].join(String.fromCharCode(10));
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + String.fromCharCode(10));
+            console.log(summary);
+            if ((counts.critical || 0) > 0 || (counts.high || 0) > 0) process.exitCode = 1;
+          '
+      - name: Preserve dependency audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-${{ github.sha }}
+          path: npm-audit.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: TypeScript validation
         run: npm run lint

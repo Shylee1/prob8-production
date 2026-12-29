@@ -54,7 +54,11 @@ export function buildRegridOwnerLookupUrl(
   return url.toString();
 }
 
-export function normalizeRegridParcelFeature(feature: any): Record<string, unknown> | null {
+export function normalizeRegridParcelFeature(
+  feature: any,
+  countyMetadata?: RegridCountyMetadata,
+  now = new Date()
+): Record<string, unknown> | null {
   const properties = feature?.properties;
   if (!properties || typeof properties !== 'object') return null;
   const fields = properties.fields && typeof properties.fields === 'object' ? properties.fields : properties;
@@ -63,12 +67,34 @@ export function normalizeRegridParcelFeature(feature: any): Record<string, unkno
   if (fields.parcelnumb != null && fields.parcel_id == null) record.parcel_id = String(fields.parcelnumb);
   if (properties.ll_uuid != null) record.ll_uuid = properties.ll_uuid;
   else if (fields.ll_uuid != null) record.ll_uuid = fields.ll_uuid;
-  for (const key of Object.keys(record)) {
-    if (/^(?:mailadd|mailing_address|mailing_addr|mail_city|mail_state|mail_state2|mail_zip|mail_zip5|mailing_city|mailing_state|mailing_zip)$/i.test(key)) {
-      delete record[key];
-    }
+
+  // Preserve assessor owner mailing fields: they are part of the public parcel record
+  // and useful for property-owner outreach. Probate-party addresses remain filtered.
+  const sourceRefresh = String(fields.ll_last_refresh || fields.last_refresh || countyMetadata?.lastRefresh || '').trim();
+  const assessorDataDate = String(fields.assessor_data_date || countyMetadata?.assessorDataDate || '').trim() || null;
+  const regridRecordUpdatedAt = String(fields.ll_updated_at || '').trim() || null;
+  if (sourceRefresh) record.ll_last_refresh = sourceRefresh;
+  const ageBasisDate = assessorDataDate || sourceRefresh;
+  if (ageBasisDate) {
+    const refreshMs = Date.parse(ageBasisDate);
+    const ageDays = Number.isFinite(refreshMs)
+      ? Math.max(0, Math.floor((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - refreshMs) / 86_400_000))
+      : null;
+    record.prob8_source_freshness = {
+      source: 'Regrid county-source lineage',
+      county_last_refresh: countyMetadata?.lastRefresh || sourceRefresh || null,
+      parcel_last_refresh: fields.ll_last_refresh || null,
+      assessor_data_date: assessorDataDate,
+      regrid_record_updated_at: regridRecordUpdatedAt,
+      age_basis: assessorDataDate ? 'assessor_data_date' : 'last_refresh_fallback',
+      age_days: ageDays,
+      status: ageDays === null ? 'unknown' : ageDays > 365 ? 'stale' : ageDays > 180 ? 'aging' : 'recent',
+    };
   }
-  return sanitizePublicRecord(record);
+  if (countyMetadata?.geoid) record.prob8_county_geoid = countyMetadata.geoid;
+  if (assessorDataDate) record.prob8_assessor_data_date = assessorDataDate;
+  if (regridRecordUpdatedAt) record.ll_updated_at = regridRecordUpdatedAt;
+  return sanitizePublicRecord(record, { preserveAssessorOwnerMailing: true });
 }
 
 async function fetchRegridOwnerRecords(url: string, token: string): Promise<any> {
@@ -76,11 +102,12 @@ async function fetchRegridOwnerRecords(url: string, token: string): Promise<any>
   if (parsed.protocol !== 'https:' || parsed.hostname !== API_HOST || !parsed.pathname.startsWith('/api/v2/')) {
     throw new Error('Blocked invalid Regrid API URL.');
   }
-  const response = await fetch(url, {
+  // Regrid's documented API contract requires the token query parameter.
+  parsed.searchParams.set('token', token);
+  const response = await fetch(parsed.toString(), {
     headers: {
       Accept: 'application/geo+json, application/json',
       'User-Agent': USER_AGENT,
-      'x-regrid-token': token,
     },
     signal: AbortSignal.timeout(25_000),
     redirect: 'error',
@@ -95,8 +122,22 @@ async function fetchRegridOwnerRecords(url: string, token: string): Promise<any>
 }
 
 
-export function findRegridCountyPath(features: any[], stateCode: string, countyName: string): string {
-  const normalize = (value: unknown) => String(value || '').trim().replace(/\s+county$/i, '').toLowerCase();
+export interface RegridCountyMetadata {
+  path: string;
+  lastRefresh: string | null;
+  assessorDataDate: string | null;
+  geoid: string | null;
+}
+
+export function findRegridCountyMetadata(
+  features: any[],
+  stateCode: string,
+  countyName: string
+): RegridCountyMetadata {
+  const normalize = (value: unknown) => {
+    const clean = String(value || '').trim().toLowerCase();
+    return clean.endsWith(' county') ? clean.slice(0, -7) : clean;
+  };
   const matches = features.filter(feature => {
     const properties = feature?.properties || feature || {};
     const state = String(properties.state || properties.state2 || properties.admin1 || '').toUpperCase();
@@ -109,11 +150,23 @@ export function findRegridCountyPath(features: any[], stateCode: string, countyN
   }
   const properties = matches[0]?.properties || matches[0];
   const path = String(properties.path || properties.canonical_path || '');
-  if (!/^\/us\/[a-z]{2}\/[a-z0-9-]+$/i.test(path)) {
+  const pathParts = path.split('/');
+  if (pathParts.length !== 4 || pathParts[1] !== 'us' ||
+      !/^[a-z]{2}$/i.test(pathParts[2]) || !/^[a-z0-9-]+$/i.test(pathParts[3])) {
     throw new Error('Regrid Verse returned an invalid county path.');
   }
-  return path;
+  return {
+    path,
+    lastRefresh: properties.last_refresh ? String(properties.last_refresh) : null,
+    assessorDataDate: properties.assessor_data_date ? String(properties.assessor_data_date) : null,
+    geoid: properties.geoid ? String(properties.geoid) : null,
+  };
 }
+
+export function findRegridCountyPath(features: any[], stateCode: string, countyName: string): string {
+  return findRegridCountyMetadata(features, stateCode, countyName).path;
+}
+
 
 async function getRegridVerseFeatures(token: string): Promise<any[]> {
   if (verseCache && verseCache.expiresAt > Date.now()) return verseCache.features;
@@ -126,8 +179,8 @@ async function getRegridVerseFeatures(token: string): Promise<any[]> {
   return features;
 }
 
-async function resolveRegridCountyPath(token: string, stateCode: string, countyName: string): Promise<string> {
-  return findRegridCountyPath(await getRegridVerseFeatures(token), stateCode, countyName);
+async function resolveRegridCountyMetadata(token: string, stateCode: string, countyName: string): Promise<RegridCountyMetadata> {
+  return findRegridCountyMetadata(await getRegridVerseFeatures(token), stateCode, countyName);
 }
 
 /**
@@ -181,8 +234,15 @@ export async function lookupProbateCandidateOnRegridAssessor(
       normalizeCountyNameForMatch(String(source.jurisdiction_county)) !== normalizeCountyNameForMatch(String(candidate.county_name))) {
     throw new Error('Regrid source does not cover the candidate county.');
   }
-  const countyPath = String(metadata.county_path || '') ||
-    await resolveRegridCountyPath(token, String(candidate.state_code), String(candidate.county_name));
+  const countyMetadata: RegridCountyMetadata = metadata.county_path
+    ? {
+        path: String(metadata.county_path),
+        lastRefresh: metadata.county_last_refresh ? String(metadata.county_last_refresh) : null,
+        assessorDataDate: metadata.assessor_data_date ? String(metadata.assessor_data_date) : null,
+        geoid: metadata.county_geoid ? String(metadata.county_geoid) : null,
+      }
+    : await resolveRegridCountyMetadata(token, String(candidate.state_code), String(candidate.county_name));
+  const countyPath = countyMetadata.path;
   if (!/^\/us\/[a-z]{2}\/[a-z0-9-]+$/i.test(countyPath) ||
       countyPath.split('/')[2].toUpperCase() !== String(candidate.state_code).toUpperCase()) {
     throw new Error('Regrid Verse county path does not match the candidate jurisdiction.');
@@ -199,7 +259,7 @@ export async function lookupProbateCandidateOnRegridAssessor(
   // result instead of paying again for an identical candidate lookup in that window.
   const cachedRun = await queryPg(
     "SELECT id FROM public.source_targeted_lookup_runs WHERE source_id=$1 AND candidate_id=$2 " +
-    "AND query_sha256=$3 AND status='completed' AND started_at >= now() - interval '30 days' " +
+    "AND query_sha256=$3 AND status='completed' AND started_at >= now() - interval '24 hours' " +
     "ORDER BY started_at DESC LIMIT 1",
     [sourceId, candidateId, queryHash]
   );
@@ -247,7 +307,7 @@ export async function lookupProbateCandidateOnRegridAssessor(
 
     const ownerIndex = await loadActiveProbateOwnerIndex(candidateSource);
     for (const feature of features) {
-      const safeRow = normalizeRegridParcelFeature(feature);
+      const safeRow = normalizeRegridParcelFeature(feature, countyMetadata);
       if (!safeRow) {
         rejected++;
         continue;
@@ -274,11 +334,20 @@ export async function lookupProbateCandidateOnRegridAssessor(
         [sourceId, externalId]
       );
       if (!prior) throw new Error('Database query did not return observation state.');
+      const sourceRecordDate = String(safeRow.prob8_assessor_data_date || safeRow.ll_last_refresh || '').trim();
+      const sourceRefreshDate = String(safeRow.ll_last_refresh || '').trim();
+      const sourceRecordMs = sourceRecordDate ? Date.parse(sourceRecordDate) : NaN;
+      const sourceRefreshMs = sourceRefreshDate ? Date.parse(sourceRefreshDate) : NaN;
+      const sourceRecordUpdatedAt = Number.isFinite(sourceRecordMs) ? new Date(sourceRecordMs).toISOString() : null;
+      const sourceRefreshedAt = Number.isFinite(sourceRefreshMs) ? new Date(sourceRefreshMs).toISOString() : null;
       await queryPg(
-        "INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256) " +
-        "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7) " +
+        "INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256,source_record_updated_at,source_refreshed_at) " +
+        "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::timestamptz,$9::timestamptz) " +
         "ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload," +
-        "payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true",
+        "payload_sha256=EXCLUDED.payload_sha256," +
+        "source_record_updated_at=COALESCE(EXCLUDED.source_record_updated_at,source_observations.source_record_updated_at)," +
+        "source_refreshed_at=COALESCE(EXCLUDED.source_refreshed_at,source_observations.source_refreshed_at)," +
+        "last_seen_at=now(),is_current=true",
         [
           sourceId,
           externalId,
@@ -287,6 +356,8 @@ export async function lookupProbateCandidateOnRegridAssessor(
           candidate.county_name,
           JSON.stringify(safeRow),
           hash,
+          sourceRecordUpdatedAt,
+          sourceRefreshedAt,
         ]
       );
       if (prior.rowCount === 0) inserted++;

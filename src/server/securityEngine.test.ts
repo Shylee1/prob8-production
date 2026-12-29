@@ -23,10 +23,10 @@ test('TOTP MFA enrollment and challenge verification succeed on valid 6-digit to
   assert.equal(sec.verifyMfaChallenge('investor@prob8.app', validToken), true);
 });
 
-test('Rotating HMAC session tokens issue, verify, rotate cleanly, and revoke active sessions', () => {
+test('Rotating HMAC session tokens issue, verify, rotate cleanly, and revoke active sessions', async () => {
   const sec = new SecurityAndAuditEngine('test-secret-key-123');
 
-  const issued = sec.issueSessionToken({
+  const issued = await sec.issueSessionToken({
     userId: 'u-1',
     email: 'busapower07@gmail.com',
     role: 'admin',
@@ -40,12 +40,12 @@ test('Rotating HMAC session tokens issue, verify, rotate cleanly, and revoke act
   assert.equal(verified.email, 'busapower07@gmail.com');
   assert.equal(verified.role, 'admin');
 
-  const rotated = sec.rotateSessionToken(issued.token);
+  const rotated = await sec.rotateSessionToken(issued.token);
   assert.ok(rotated);
   assert.equal(sec.verifySessionToken(issued.token), null);
   assert.ok(sec.verifySessionToken(rotated.token));
 
-  sec.revokeSession('busapower07@gmail.com', rotated.session.sessionId);
+  await sec.revokeSession('busapower07@gmail.com', rotated.session.sessionId);
   assert.equal(sec.verifySessionToken(rotated.token), null);
 });
 
@@ -74,4 +74,32 @@ test('Immutable audit logs and error telemetry capture events cleanly', async ()
   assert.equal(logs[0].action, 'admin.county_sync');
   assert.equal(errors.length, 1);
   assert.equal(errors[0].errorMessage, 'Viewport render test error');
+});
+
+test('Session signing keys are unpredictable when no shared secret is configured', async () => {
+  const first = new SecurityAndAuditEngine();
+  const second = new SecurityAndAuditEngine();
+  const issued = await first.issueSessionToken({
+    userId: 'u-random',
+    email: 'random@prob8.app',
+    role: 'member',
+    ipAddress: '127.0.0.1',
+    userAgent: 'TestAgent/1.0',
+  });
+  assert.equal(second.verifySessionToken(issued.token), null);
+});
+
+test('Refresh tokens are single-use and cannot be replayed', async () => {
+  const sec = new SecurityAndAuditEngine('test-secret-key-123');
+  const issued = await sec.issueSessionToken({
+    userId: 'u-refresh',
+    email: 'refresh@prob8.app',
+    role: 'member',
+    ipAddress: '127.0.0.1',
+    userAgent: 'TestAgent/1.0',
+  });
+  const rotated = await sec.rotateRefreshToken(issued.refreshToken, '127.0.0.1', 'TestAgent/1.0');
+  assert.ok(rotated);
+  assert.equal(await sec.rotateRefreshToken(issued.refreshToken, '127.0.0.1', 'TestAgent/1.0'), null);
+  assert.ok(sec.verifySessionToken(rotated.token));
 });
