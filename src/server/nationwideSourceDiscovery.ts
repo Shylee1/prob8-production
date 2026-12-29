@@ -207,21 +207,292 @@ export function normalizeOwnerNameForMatch(value: string): string {
   return name.toUpperCase().replace(/[^A-Z0-9]/g,'');
 }
 
+export function normalizeCountyNameForMatch(value: string): string {
+  return value.trim().replace(/\\s+county$/i,'').replace(/\\s+/g,' ').toLowerCase();
+}
+
 type ActiveProbateOwner = { case_number: string; county_name: string; subject_name: string | null; event_type: string | null };
 type ActiveProbateOwnerIndex = Map<string, ActiveProbateOwner[]>;
 
 export function buildProbateOwnerMatchKey(state: string, county: string, ownerName: string): string {
-  return `${state.toUpperCase()}|${county.trim().toLowerCase()}|${normalizeOwnerNameForMatch(ownerName)}`;
+  return `${state.toUpperCase()}|${normalizeCountyNameForMatch(county)}|${normalizeOwnerNameForMatch(ownerName)}`;
 }
 
 async function loadActiveProbateOwnerIndex(source: any): Promise<ActiveProbateOwnerIndex> {
   const state=String(source.jurisdiction_state||'').toUpperCase();
   if(!/^[A-Z]{2}$/.test(state)) return new Map();
-  const county=String(source.jurisdiction_county||'');
+  const county=normalizeCountyNameForMatch(String(source.jurisdiction_county||''));
   const result=await queryPg<ActiveProbateOwner>(
     `SELECT DISTINCT ON (case_number,county_name) case_number,county_name,subject_name,event_type
      FROM public.probate_case_events
-     WHERE state_code=$1 AND ($2='' OR lower(county_name)=lower($2)) AND event_type NOT LIKE 'DOCKET_EVENT:%'
+     WHERE state_code=$1 AND ($2='' OR lower(regexp_replace(county_name,'[[:space:]]+county
+     ORDER BY case_number,county_name,event_date DESC NULLS LAST`,
+    [state,county]
+  );
+  const index:ActiveProbateOwnerIndex=new Map();
+  for(const row of result?.rows??[]){
+    if(!row.subject_name || !isActiveProbateStatus(row.event_type||'')) continue;
+    const key=buildProbateOwnerMatchKey(state,row.county_name,row.subject_name);
+    const existing=index.get(key)??[];
+    existing.push(row);
+    index.set(key,existing);
+  }
+  return index;
+}
+
+export function isActiveProbateStatus(status: string): boolean {
+  const value=status.trim().toLowerCase();
+  if(!value || value.startsWith('docket_event:') || /unknown|closed|disposed|dismissed|withdrawn|terminated|finalized|inactive|cancelled|canceled|denied|transferred/.test(value)) return false;
+  return /open|active|pending|filed|undisposed|in progress|awaiting|probate/.test(value);
+}
+
+async function persistProbateEvent(source:any, record:any, externalId:string):Promise<void>{
+  if(!['probate_docket','estate_notice'].includes(String(source.source_kind))) return;
+  const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
+  const county=fieldValue(record,/^(county|county_name|court_county|jurisdiction_county)$/)||String(source.jurisdiction_county||'');
+  const caseNumber=fieldValue(record,/(case|docket|estate).*(number|no|id)|^(caseno|docketno)$/);
+  if(!/^[A-Z]{2}$/.test(state)||!county||!caseNumber) return;
+  const decedent=fieldValue(record,/(decedent.*name|estate.*name|subject.*name|party.*name)/);
+  const address=extractPropertyAddress(record);
+  const apn=extractParcelIdentifier(record);
+  const rawEventDate=fieldValue(record,/(filing|filed|event|record).*(date|at)?/);
+  const parsedEventDate=rawEventDate ? new Date(rawEventDate) : null;
+  const eventDate=parsedEventDate && !Number.isNaN(parsedEventDate.getTime()) ? parsedEventDate.toISOString().slice(0,10) : '';
+  const status=fieldValue(record,/(case|estate).*(status|disposition)/)||'unknown';
+  const sourceUrl=fieldValue(record,/(source|docket|record).*(url|link)|^url$/);
+  await queryPg(`INSERT INTO public.probate_case_events
+    (source_id,external_case_id,state_code,county_name,case_number,event_type,event_date,subject_name,property_address,parcel_apn,source_url,raw_payload)
+    VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,'')::date,$8,$9,$10,$11,$12::jsonb)
+    ON CONFLICT(source_id,external_case_id,event_type,event_date) DO UPDATE SET
+      subject_name=COALESCE(NULLIF(EXCLUDED.subject_name,''),public.probate_case_events.subject_name),
+      property_address=COALESCE(NULLIF(EXCLUDED.property_address,''),public.probate_case_events.property_address),
+      parcel_apn=COALESCE(NULLIF(EXCLUDED.parcel_apn,''),public.probate_case_events.parcel_apn),
+      raw_payload=EXCLUDED.raw_payload,observed_at=now()`,
+    [source.id,externalId,state,county,caseNumber,status,eventDate,decedent,address,apn,sourceUrl,JSON.stringify(record)]);
+  if((address||apn)&&isActiveProbateStatus(status)){
+    const candidateId=digest({state,county:county.toLowerCase(),caseNumber:caseNumber.toLowerCase()});
+    await queryPg(`INSERT INTO public.probate_property_candidates
+      (candidate_id,state_code,county_name,case_number,decedent_name,filing_date,property_address,parcel_apn,case_status,court_evidence,last_case_check_at)
+      VALUES($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,'')::date,NULLIF($7,''),NULLIF($8,''),$9,$10::jsonb,now())
+      ON CONFLICT(state_code,county_name,case_number) DO UPDATE SET
+        decedent_name=COALESCE(NULLIF(EXCLUDED.decedent_name,''),public.probate_property_candidates.decedent_name),
+        filing_date=COALESCE(EXCLUDED.filing_date,public.probate_property_candidates.filing_date),
+        property_address=COALESCE(NULLIF(EXCLUDED.property_address,''),public.probate_property_candidates.property_address),
+        parcel_apn=COALESCE(NULLIF(EXCLUDED.parcel_apn,''),public.probate_property_candidates.parcel_apn),
+        case_status=EXCLUDED.case_status,court_evidence=EXCLUDED.court_evidence,last_seen_at=now(),last_case_check_at=now()`,
+      [candidateId,state,county,caseNumber,decedent,eventDate,address,apn,status,JSON.stringify({sourceId:source.id,externalId,sourceUrl,record})]);
+  }
+}
+async function persistAssessorMatch(source:any, record:any, externalId:string, ownerIndex:ActiveProbateOwnerIndex):Promise<void>{
+  if(!['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind))) return;
+  const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
+  const county=normalizeCountyNameForMatch(fieldValue(record,/^(county|county_name|court_county)$/)||String(source.jurisdiction_county||''));
+  const apn=extractParcelIdentifier(record);
+  const address=extractPropertyAddress(record);
+  if(!/^[A-Z]{2}$/.test(state)||!county||(!apn&&!address)) return;
+  const eventType=fieldValue(record,/(sale|deed|transfer|recording).*(status|type)|^(status|record_type|transaction_type)$/);
+  const explicitTransfer=/sale|deed|transfer|conveyance|sold/i.test(eventType);
+  const ownerName=normalizeOwnerNameForMatch(extractParcelOwnerName(record));
+  const assessorEvidence={sourceId:source.id,externalId,matchMethod:'parcel_identifier_or_situs',record};
+  await queryPg(`UPDATE public.probate_property_candidates SET
+      assessor_source_id=$1,assessor_record_id=$2,assessor_evidence=$3::jsonb,
+      property_availability=CASE WHEN $4 THEN 'unavailable' ELSE property_availability END,
+      last_property_check_at=now()
+    WHERE state_code=$5 AND (
+      ($6<>'' AND regexp_replace(upper(COALESCE(parcel_apn,'')),'[^A-Z0-9]','','g')=regexp_replace(upper($6),'[^A-Z0-9]','','g'))
+      OR ($7<>'' AND regexp_replace(upper(COALESCE(property_address,'')),'[^A-Z0-9]','','g')=regexp_replace(upper($7),'[^A-Z0-9]','','g'))
+    ) AND ($8='' OR lower(county_name)=lower($8))`,
+    [source.id,externalId,JSON.stringify(assessorEvidence),explicitTransfer,state,apn,address,county]);
+
+  // Exact owner-name matches create reviewable property candidates when the
+  // court feed did not expose a situs address. They are not title verification.
+  if(ownerName && (apn || address)){
+    const matches=ownerIndex.get(buildProbateOwnerMatchKey(state,county,ownerName))??[];
+    for(const match of matches){
+      const candidateId=digest({state,county:county.toLowerCase(),caseNumber:match.case_number.toLowerCase()});
+      await queryPg(`INSERT INTO public.probate_property_candidates
+        (candidate_id,state_code,county_name,case_number,decedent_name,property_address,parcel_apn,case_status,court_evidence,last_case_check_at,last_property_check_at,assessor_source_id,assessor_record_id,assessor_evidence)
+       VALUES($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),$8,$9::jsonb,now(),now(),$10,$11,$12::jsonb)
+       ON CONFLICT(state_code,county_name,case_number) DO UPDATE SET
+         property_address=COALESCE(NULLIF(EXCLUDED.property_address,''),public.probate_property_candidates.property_address),
+         parcel_apn=COALESCE(NULLIF(EXCLUDED.parcel_apn,''),public.probate_property_candidates.parcel_apn),
+         assessor_source_id=EXCLUDED.assessor_source_id,assessor_record_id=EXCLUDED.assessor_record_id,
+         assessor_evidence=EXCLUDED.assessor_evidence,last_seen_at=now(),last_property_check_at=now()`,
+        [candidateId,state,county,match.case_number,match.subject_name||ownerName,address,apn,match.event_type||'unknown',
+         JSON.stringify({matchMethod:'exact_normalized_owner_name',confidence:'review_required',warning:'Owner-name match is a candidate only; verify ownership and estate interest against official deed and probate documents.',probateSourceEvent:match}),
+         source.id,externalId,JSON.stringify(assessorEvidence)]);
+    }
+  }
+}
+export function buildSocrataPageUrl(apiUrl:string,offset:number,mode:'initial'|'incremental',lastSuccessAt?:string|null):string {
+  const url=new URL(apiUrl);
+  url.searchParams.set('$limit',String(PAGE_SIZE));
+  url.searchParams.set('$offset',String(offset));
+  // Socrata exposes :updated_at on datasets. A five-minute overlap protects
+  // against timestamp precision and delayed indexing; writes are idempotent.
+  if(mode==='incremental' && lastSuccessAt){
+    const watermark=Date.parse(lastSuccessAt);
+    if(Number.isFinite(watermark)){
+      const since=new Date(Math.max(0,watermark-5*60_000)).toISOString();
+      url.searchParams.set('$where',`:updated_at >= '${since}'`);
+      url.searchParams.set('$order',':updated_at ASC');
+    }
+  }
+  return url.toString();
+}
+function socrataRecordId(row:any,index:number): string {
+  const id = row?.id ?? row?.sid ?? row?.parcel_id ?? row?.apn ?? row?.parcel_number ?? row?.case_number;
+  return id == null ? `row-${index}-${digest(row).slice(0,16)}` : String(id);
+}
+export async function collectApprovedSocrataSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const src = await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!src) throw new Error('Database query did not return a result.');
+  const source = src.rows[0];
+  if(!source) throw new Error(`Unknown source ${sourceId}`);
+  if(source.provider!=='socrata') throw new Error('This collector only accepts Socrata sources.');
+  if(mode==='incremental' && !source.last_success_at) throw new Error('Socrata incremental sync requires a completed initial ingestion first.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by its explicit open-license evidence.');
+  const ownerIndex=['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind)) ? await loadActiveProbateOwnerIndex(source) : new Map<string,ActiveProbateOwner[]>();
+  const run = await queryPg(`INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id`,[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
+  const runId=run.rows[0].id;
+  let offset=mode==='initial'?Math.max(0,Number(source.last_cursor||0)):0,pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try {
+    while(pages<2000){
+      const pageUrl=buildSocrataPageUrl(String(source.api_url),offset,mode,source.last_success_at ? String(source.last_success_at) : null);
+      const rows=await getJson(pageUrl);
+      if(!Array.isArray(rows)) throw new Error('Socrata returned a non-array page.');
+      pages++;received+=rows.length;
+      for(let i=0;i<rows.length;i++){
+        const row=rows[i];if(!row||typeof row!=='object'){rejected++;continue;}
+        const safeRow=sanitizePublicRecord(row as Record<string,unknown>);
+        const externalId=socrataRecordId(safeRow,offset+i);const hash=digest(safeRow);
+        const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+        if(!prior) throw new Error('Database query did not return observation state.');
+        await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+          VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+          ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+          [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
+        if(prior.rowCount===0) inserted++; else if(prior.rows[0].payload_sha256===hash) unchanged++; else updated++;
+        await persistProbateEvent(source,safeRow,externalId);
+        await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
+      }
+      if(rows.length<PAGE_SIZE) break;
+      offset+=rows.length;
+      await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,String(offset)]);
+      await wait(2000);
+      if(pages>=2000) throw new Error("Socrata source exceeded the 1,000,000-row safety ceiling; checkpointed continuation is required.");
+    }
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    // Incremental mode is a :updated_at delta, not a full snapshot. Never mark
+    // untouched observations stale from a delta window; deletions require a
+    // separately authorized full-snapshot reconciliation.
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),last_modified_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
+    return {pages,received,inserted,updated,unchanged,rejected};
+  } catch(error) {
+    const message=error instanceof Error?error.message:String(error);
+    const pause=message.match(/SOURCE_PAUSE:(401|403|429|503):([^:]*):/);
+    const challenge=/access challenge|non-json response/i.test(message);
+    const blocked=Boolean(pause&&(pause[1]==='401'||pause[1]==='403'))||challenge;
+    const retryMs=pause?retryAfterMs(pause[2]||null):null;
+    const nextEligible=blocked?'':new Date(Date.now()+Math.max(retryMs??(pause?60*60_000:15*60_000),15*60_000)).toISOString();
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
+    await queryPg(`UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2,next_eligible_at=NULLIF($3,'')::timestamptz,authorization_status=CASE WHEN $4 THEN 'pending_review' ELSE authorization_status END WHERE id=$1`,[sourceId,message,nextEligible,blocked]);
+    throw error;
+  }
+}
+
+export function parseArcgisCheckpoint(value: unknown): { layerIndex: number; offset: number } {
+  if (value == null || value === '') return { layerIndex: 0, offset: 0 };
+  const raw = String(value);
+  if (/^[0-9]+$/.test(raw)) return { layerIndex: 0, offset: Number(raw) };
+  try {
+    const parsed = JSON.parse(raw);
+    if (Number.isInteger(parsed.layerIndex) && parsed.layerIndex >= 0 &&
+        Number.isInteger(parsed.offset) && parsed.offset >= 0) {
+      return { layerIndex: parsed.layerIndex, offset: parsed.offset };
+    }
+  } catch {
+    // Report a single deterministic error below; never silently restart an unknown cursor.
+  }
+  throw new Error('ArcGIS initial-ingestion checkpoint is invalid; refusing to restart at an unknown position.');
+}
+
+/** Collects only publicly shared ArcGIS Feature Services carrying explicit open-license metadata. */
+export async function collectApprovedArcgisSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const src=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!src) throw new Error('Database query did not return a source row.');
+  const source=src.rows[0];
+  if(!source) throw new Error(`Unknown source ${sourceId}`);
+  if(source.provider!=='arcgis_hub') throw new Error('This collector only accepts ArcGIS sources.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by explicit open-license evidence.');
+  const ownerIndex=['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind)) ? await loadActiveProbateOwnerIndex(source) : new Map<string,ActiveProbateOwner[]>();
+  const serviceUrl=new URL(String(source.api_url));serviceUrl.searchParams.set('f','json');
+  const service=await getJson(serviceUrl.toString());
+  const layers=[...(Array.isArray(service.layers)?service.layers:[]),...(Array.isArray(service.tables)?service.tables:[])];
+  if(layers.length===0) throw new Error('ArcGIS item is not a queryable Feature Service.');
+  const checkpoint=mode==='initial' ? parseArcgisCheckpoint(source.last_cursor) : {layerIndex:0,offset:0};
+  const resumeLayerIndex=checkpoint.layerIndex;
+  const resumeOffset=checkpoint.offset;
+  if(resumeLayerIndex>layers.length) throw new Error('ArcGIS checkpoint references a layer outside the current service schema.');
+  const run=await queryPg('INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id',[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
+  const runId=run.rows[0].id;
+  let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    for(let layerIndex=resumeLayerIndex;layerIndex<layers.length;layerIndex++){
+      const layer=layers[layerIndex];
+      const layerBase=String(source.api_url).replace(/\/$/,'')+'/'+Number(layer.id);
+      const idsUrl=new URL(`${layerBase}/query`);
+      idsUrl.searchParams.set('where','1=1');idsUrl.searchParams.set('returnIdsOnly','true');idsUrl.searchParams.set('f','json');
+      const idResult=await getJson(idsUrl.toString());
+      const objectIds=Array.isArray(idResult.objectIds)?idResult.objectIds:[];
+      const firstOffset=mode==='initial' && layerIndex===resumeLayerIndex ? resumeOffset : 0;
+      for(let offset=firstOffset;offset<objectIds.length;offset+=PAGE_SIZE){
+        const batch=objectIds.slice(offset,offset+PAGE_SIZE);
+        const pageUrl=new URL(`${layerBase}/query`);
+        pageUrl.searchParams.set('objectIds',batch.join(','));pageUrl.searchParams.set('outFields','*');
+        pageUrl.searchParams.set('returnGeometry','true');pageUrl.searchParams.set('f','json');
+        const page=await getJson(pageUrl.toString());
+        const features=Array.isArray(page.features)?page.features:[];
+        pages++;received+=features.length;
+        for(let i=0;i<features.length;i++){
+          const feature=features[i];const attrs=feature?.attributes;
+          if(!attrs||typeof attrs!=='object'){rejected++;continue;}
+          const safeAttrs=sanitizePublicRecord(attrs as Record<string,unknown>);
+          const externalId=String(safeAttrs.OBJECTID??safeAttrs.objectid??safeAttrs.FID??batch[i]??'');
+          if(!externalId){rejected++;continue;}
+          const payload={attributes:safeAttrs,geometry:feature.geometry??null,layerId:layer.id,layerName:layer.name??''};
+          const hash=digest(payload);
+          const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,`${layer.id}:${externalId}`]);
+          if(!prior) throw new Error('Database query did not return observation state.');
+          await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+            VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+            ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+            [sourceId,`${layer.id}:${externalId}`,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(payload),hash]);
+          if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+          await persistProbateEvent(source,payload.attributes,`${layer.id}:${externalId}`);
+          await persistAssessorMatch(source,payload.attributes,`${layer.id}:${externalId}`,ownerIndex);
+        }
+        await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,JSON.stringify({layerIndex,offset:offset+batch.length})]);
+        await wait(2000);
+      }
+      if(mode==='initial') await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,JSON.stringify({layerIndex:layerIndex+1,offset:0})]);
+    }
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
+    return {pages,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
+    await queryPg('UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2 WHERE id=$1',[sourceId,message]);
+    throw error;
+  }
+}
+,'','i'))=$2) AND event_type NOT LIKE 'DOCKET_EVENT:%'
      ORDER BY case_number,county_name,event_date DESC NULLS LAST`,
     [state,county]
   );
