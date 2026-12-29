@@ -13,8 +13,8 @@ export async function applyNationwideSourceSchema():Promise<void>{
     '../../supabase/migrations/012_us_county_directory.sql',
     '../../supabase/migrations/013_source_targeted_assessor_lookups.sql',
     '../../supabase/migrations/014_county_data_coverage.sql',
-    '../../supabase/migrations/015_regrid_national_parcel_source.sql',
     '../../supabase/migrations/016_source_freshness_lineage.sql',
+    '../../supabase/migrations/017_remove_unapproved_commercial_parcel_source.sql',
   ]) {
     const sql=await readFile(new URL(migration,import.meta.url),'utf8');
     const result=await queryPg(sql);
