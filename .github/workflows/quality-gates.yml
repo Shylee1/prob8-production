@@ -55,7 +55,7 @@ jobs:
               "|---|---:|",
               ...["critical","high","moderate","low","info"].map(level => `| ${level} | ${counts[level] || 0} |`),
               "",
-`Total advisories: **${total}**`
+              `Total advisories: **${total}**`
             ].join(String.fromCharCode(10));
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + String.fromCharCode(10));
             console.log(summary);
