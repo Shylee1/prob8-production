@@ -171,6 +171,13 @@ function fieldValue(row:any, pattern:RegExp): string {
   const entry=Object.entries(row).find(([key,value])=>pattern.test(key.toLowerCase()) && value!==null && value!==undefined && String(value).trim()!=='');
   return entry ? String(entry[1]).trim() : '';
 }
+export function extractPropertyAddress(record: Record<string, unknown>): string {
+  return fieldValue(record,/^(?:property_address|property_situs_address|situs_address|situsaddr|site_address|site_addr|real_property_address|subject_property_address|physical_address|phy_addr1)$/i);
+}
+export function extractParcelIdentifier(record: Record<string, unknown>): string {
+  return fieldValue(record,/^(?:apn|parcel_id|parcel_number|parcel_no|parcel|folio|folio_number|parcelid)$/i);
+}
+
 async function persistProbateEvent(source:any, record:any, externalId:string):Promise<void>{
   if(!['probate_docket','estate_notice'].includes(String(source.source_kind))) return;
   const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
@@ -178,8 +185,8 @@ async function persistProbateEvent(source:any, record:any, externalId:string):Pr
   const caseNumber=fieldValue(record,/(case|docket|estate).*(number|no|id)|^(caseno|docketno)$/);
   if(!/^[A-Z]{2}$/.test(state)||!county||!caseNumber) return;
   const decedent=fieldValue(record,/(decedent.*name|estate.*name|subject.*name|party.*name)/);
-  const address=fieldValue(record,/(property.*address|site.*address|situs.*address|street.*address|^address$)/);
-  const apn=fieldValue(record,/^(apn|parcel_id|parcel_number|parcel_no|parcel)$/);
+  const address=extractPropertyAddress(record);
+  const apn=extractParcelIdentifier(record);
   const rawEventDate=fieldValue(record,/(filing|filed|event|record).*(date|at)?/);
   const parsedEventDate=rawEventDate ? new Date(rawEventDate) : null;
   const eventDate=parsedEventDate && !Number.isNaN(parsedEventDate.getTime()) ? parsedEventDate.toISOString().slice(0,10) : '';
@@ -213,7 +220,7 @@ async function persistAssessorMatch(source:any, record:any, externalId:string):P
   const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
   const county=fieldValue(record,/^(county|county_name|court_county)$/)||String(source.jurisdiction_county||'');
   const apn=fieldValue(record,/^(apn|parcel_id|parcel_number|parcel_no|parcel)$/);
-  const address=fieldValue(record,/(situs_address|property_address|site_address|^address$)/);
+  const address=extractPropertyAddress(record);
   if(!/^[A-Z]{2}$/.test(state)||!county||(!apn&&!address)) return;
   const eventType=fieldValue(record,/(sale|deed|transfer|recording).*(status|type)|^(status|record_type|transaction_type)$/);
   const explicitTransfer=/sale|deed|transfer|conveyance|sold/i.test(eventType);
