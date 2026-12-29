@@ -50,6 +50,22 @@ A source is not automatically collected just because it is publicly viewable. It
 - Assessment/ownership exports and parcel GIS data can be requested in structured formats. Commercial custom extraction is $50/hour with a one-hour minimum. The assessor is not the legal repository of ownership records; the County Clerk is.
 - **Automation status: records request / paid custom export**, not an unattended public API.
 
+### Oklahoma — Muskogee County source audit (December 2026)
+
+**Muskogee County Assessor**
+- Official public property search and interactive mapping: https://www.muskogeeassessor.com/
+- The Assessor states that real-property records are available online and free to the public; the office reports approximately 49,000 real-property parcels.
+- The public site links to individual property search and interactive map experiences. No documented bulk parcel API, machine-readable export endpoint, open-data license, or unattended retrieval permission was located in the official material reviewed.
+- The County's published CAMA vendor contract identifies the assessment software and vendor-created work product as proprietary and restricts copying/disclosure of those materials without written permission. This is not treated as a blanket legal conclusion about public assessment records; it is a reason to obtain written clarification of export, reuse, and redistribution rights before bulk ingestion.
+- **Automation status: individual public lookup only; bulk ingestion pending written permission and a documented export/API.** Do not scrape the search/map UI or treat a publicly viewable record as bulk-use authorization.
+- Property fields to request for a permitted assessor export: parcel/account identifier, situs/property address, owner name, legal description, property class/use, land and improvement values, total assessed/appraised value, exemptions, tax year, and sale/transfer date and amount where available. Do not request owner mailing address, DOB, SSN/tax ID, phone, or email for Prob8's property inventory.
+
+**Oklahoma State Courts Network (OSCN) — probate**
+- Public docket search: https://www.oscn.net/dockets/Search.aspx
+- Probate case codes researched for Oklahoma include `PB`, `PMI`, `PT`, `PC`, `PG`, and `WIL`.
+- The Oklahoma AOC bulk-distribution notice prohibits bulk distribution of all or a significant subset of electronic case information. Public case-by-case search is not bulk permission.
+- **Automation status: bulk ingestion prohibited on OSCN.** Do not automate broad case enumeration or scrape docket results. Pursue a formal AOC-approved data arrangement or another court source with documented commercial bulk rights. Any individually user-requested case lookup is a separate product capability and must not be converted into a background harvesting feed.
+
 ### Indiana
 
 **Indiana Odyssey Public Access (MyCase)**
