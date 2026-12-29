@@ -93,12 +93,20 @@ async function fetchPage(url: string): Promise<ApiRecord[]> {
 
 // Persist only fields needed for case identity and docket state. Clerk party contact
 // details are not property situs data and must not be copied into raw observations.
-const SENSITIVE_FIELD = /(?:^|_)(?:date_of_birth|dob|ssn|social_security_number|email|phone|telephone|mobile|address|street_address)(?:$|_)/i;
+const SENSITIVE_FIELD = /(?:^|_)(?:date_of_birth|dob|ssn|social_security_number|email|phone|telephone|mobile)(?:$|_)/i;
+const PERSONAL_ADDRESS_FIELD = /^(?:party|decedent|heir|executor|administrator|attorney|personal_representative|mailing)_address$/i;
+
+function firstFieldValue(record: ApiRecord, pattern: RegExp): string {
+  for (const [key, value] of Object.entries(record)) {
+    if (pattern.test(key) && value != null && String(value).trim()) return String(value).trim();
+  }
+  return '';
+}
 
 export function sanitizeBrowardRecord(record: ApiRecord): ApiRecord {
   const clean: ApiRecord = {};
   for (const [key, value] of Object.entries(record)) {
-    if (SENSITIVE_FIELD.test(key)) continue;
+    if (SENSITIVE_FIELD.test(key) || PERSONAL_ADDRESS_FIELD.test(key)) continue;
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       clean[key] = sanitizeBrowardRecord(value as ApiRecord);
     } else if (Array.isArray(value)) {
@@ -157,29 +165,39 @@ async function persistRecord(sourceId: string, record: ApiRecord): Promise<boole
 
   const filedDate = parseClerkDate(textValue(record, 'Filed_Date'));
   const dispositionDate = parseClerkDate(textValue(record, 'Case_Disposition_Date'));
-  const status = textValue(record, 'Case_Disposition_Status') || textValue(record, 'Case_Disposition_Code') || 'unknown';
+  const status = textValue(record, 'Case_Disposition_Status') || textValue(record, 'Case_Disposition_Code') || 'open';
   const subject = subjectName(record);
   const eventDate = dispositionDate || filedDate;
+  const propertyAddress = firstFieldValue(safeRecord, /^(?:property_address|situs_address|real_property_address|subject_property_address)$/i);
+  const parcelApn = firstFieldValue(safeRecord, /^(?:apn|parcel_id|parcel_number|parcel_no|folio)$/i);
   await queryPg(
     `INSERT INTO public.probate_case_events
-      (source_id,external_case_id,state_code,county_name,case_number,event_type,event_date,subject_name,source_url,raw_payload)
-     VALUES($1,$2,'FL','Broward',$3,$4,NULLIF($5,'')::date,NULLIF($6,''),$7,$8::jsonb)
+      (source_id,external_case_id,state_code,county_name,case_number,event_type,event_date,subject_name,property_address,parcel_apn,source_url,raw_payload)
+     VALUES($1,$2,'FL','Broward',$3,$4,NULLIF($5,'')::date,NULLIF($6,''),NULLIF($7,''),NULLIF($8,''),$9,$10::jsonb)
      ON CONFLICT(source_id,external_case_id,event_type,event_date) DO UPDATE SET
        subject_name=COALESCE(NULLIF(EXCLUDED.subject_name,''),public.probate_case_events.subject_name),
+       property_address=COALESCE(NULLIF(EXCLUDED.property_address,''),public.probate_case_events.property_address),
+       parcel_apn=COALESCE(NULLIF(EXCLUDED.parcel_apn,''),public.probate_case_events.parcel_apn),
        raw_payload=EXCLUDED.raw_payload,observed_at=now()`,
-    [sourceId, caseNumber, caseNumber, status, eventDate || '', subject, 'https://www.browardclerk.org/', JSON.stringify(record)]
+    [sourceId, caseNumber, caseNumber, status, eventDate || '', subject, propertyAddress, parcelApn, 'https://www.browardclerk.org/', JSON.stringify(safeRecord)]
   );
-  await queryPg(
-    `INSERT INTO public.probate_property_candidates
-      (candidate_id,state_code,county_name,case_number,decedent_name,filing_date,case_status,court_evidence,last_case_check_at)
-     VALUES($1,'FL','Broward',$2,NULLIF($3,''),NULLIF($4,'')::date,$5,$6::jsonb,now())
-     ON CONFLICT(state_code,county_name,case_number) DO UPDATE SET
-       decedent_name=COALESCE(NULLIF(EXCLUDED.decedent_name,''),public.probate_property_candidates.decedent_name),
-       filing_date=COALESCE(EXCLUDED.filing_date,public.probate_property_candidates.filing_date),
-       case_status=EXCLUDED.case_status,court_evidence=EXCLUDED.court_evidence,
-       last_seen_at=now(),last_case_check_at=now()`,
-    [createHash('sha256').update(`FL|Broward|${caseNumber.toLowerCase()}`).digest('hex'), caseNumber, subject, filedDate || '', status, JSON.stringify({ sourceId, record: safeRecord })]
-  );
+  // A court case is not itself a property. Do not create a property candidate
+  // unless the source record explicitly supplies a situs/property address or parcel ID.
+  if (propertyAddress || parcelApn) {
+    await queryPg(
+      `INSERT INTO public.probate_property_candidates
+        (candidate_id,state_code,county_name,case_number,decedent_name,filing_date,property_address,parcel_apn,case_status,court_evidence,last_case_check_at)
+       VALUES($1,'FL','Broward',$2,NULLIF($3,''),NULLIF($4,'')::date,NULLIF($5,''),NULLIF($6,''),$7,$8::jsonb,now())
+       ON CONFLICT(state_code,county_name,case_number) DO UPDATE SET
+         decedent_name=COALESCE(NULLIF(EXCLUDED.decedent_name,''),public.probate_property_candidates.decedent_name),
+         filing_date=COALESCE(EXCLUDED.filing_date,public.probate_property_candidates.filing_date),
+         property_address=COALESCE(NULLIF(EXCLUDED.property_address,''),public.probate_property_candidates.property_address),
+         parcel_apn=COALESCE(NULLIF(EXCLUDED.parcel_apn,''),public.probate_property_candidates.parcel_apn),
+         case_status=EXCLUDED.case_status,court_evidence=EXCLUDED.court_evidence,
+         last_seen_at=now(),last_case_check_at=now()`,
+      [createHash('sha256').update(`FL|Broward|${caseNumber.toLowerCase()}`).digest('hex'), caseNumber, subject, filedDate || '', propertyAddress, parcelApn, status, JSON.stringify({ sourceId, record: safeRecord })]
+    );
+  }
   return observation.rows[0]?.inserted ?? false;
 }
 
