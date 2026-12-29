@@ -219,7 +219,7 @@ async function persistAssessorMatch(source:any, record:any, externalId:string):P
   if(!['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind))) return;
   const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
   const county=fieldValue(record,/^(county|county_name|court_county)$/)||String(source.jurisdiction_county||'');
-  const apn=fieldValue(record,/^(apn|parcel_id|parcel_number|parcel_no|parcel)$/);
+  const apn=extractParcelIdentifier(record);
   const address=extractPropertyAddress(record);
   if(!/^[A-Z]{2}$/.test(state)||!county||(!apn&&!address)) return;
   const eventType=fieldValue(record,/(sale|deed|transfer|recording).*(status|type)|^(status|record_type|transaction_type)$/);
