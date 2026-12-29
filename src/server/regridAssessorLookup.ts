@@ -3,7 +3,6 @@ import { isPostgresConfigured, queryPg } from './postgresPool.ts';
 import {
   extractParcelIdentifier,
   extractParcelOwnerName,
-  extractPropertyAddress,
   isActiveProbateStatus,
   loadActiveProbateOwnerIndex,
   normalizeOwnerNameForMatch,
