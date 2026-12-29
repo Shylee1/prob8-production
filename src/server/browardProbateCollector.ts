@@ -49,7 +49,7 @@ export function buildBrowardSearchUrl(
   url.searchParams.set('date', `${window.from},${window.to}`);
   if (method === 'search_cases_filed') {
     url.searchParams.set('date_to_use', mode === 'initial' ? 'filed' : 'created');
-    url.searchParams.set('case_type_code', 'All');
+    url.searchParams.set('case_type_code', 'All');\n    // Initial/created-date scans should only collect cases still open with the Clerk.\n    // Disposition-date scans remain unfiltered so closures and status changes are ingested.\n    url.searchParams.set('case_disposition_code', 'open');
   } else {
     url.searchParams.set('disposition_code', 'All');
   }
