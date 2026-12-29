@@ -345,7 +345,9 @@ export async function runBrowardProbateCollector(
   );
   if (!run) throw new Error('Could not create Broward source ingestion run.');
   const runId = run.rows[0].id;
-  let pages = 0, records = 0, inserted = 0, requestCount = 0, detailEvents = 0;\n  const detailedCases = new Set<string>();\n  const fetchCaseDetails = process.env.BROWARD_PROBATE_FETCH_CASE_DETAILS === 'true';
+  let pages = 0, records = 0, inserted = 0, requestCount = 0, detailEvents = 0;
+  const detailedCases = new Set<string>();
+  const fetchCaseDetails = process.env.BROWARD_PROBATE_FETCH_CASE_DETAILS === 'true';
   let resume = { windowIndex: 0, methodIndex: 0, page: 1 };
   if (mode === 'initial' && source.last_cursor) {
     try {
