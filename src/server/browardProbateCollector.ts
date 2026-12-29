@@ -49,7 +49,10 @@ export function buildBrowardSearchUrl(
   url.searchParams.set('date', `${window.from},${window.to}`);
   if (method === 'search_cases_filed') {
     url.searchParams.set('date_to_use', mode === 'initial' ? 'filed' : 'created');
-    url.searchParams.set('case_type_code', 'All');\n    // Initial/created-date scans should only collect cases still open with the Clerk.\n    // Disposition-date scans remain unfiltered so closures and status changes are ingested.\n    url.searchParams.set('case_disposition_code', 'open');
+    url.searchParams.set('case_type_code', 'All');
+    // Initial/created-date scans should only collect cases still open with the Clerk.
+    // Disposition-date scans remain unfiltered so closures and status changes are ingested.
+    url.searchParams.set('case_disposition_code', 'open');
   } else {
     url.searchParams.set('disposition_code', 'All');
   }
@@ -138,7 +141,8 @@ async function persistRecord(sourceId: string, record: ApiRecord): Promise<boole
   const partyType = textValue(record, 'Party_Type_Code') || 'CASE';
   const partyName = [textValue(record, 'Party_Last_Name'), textValue(record, 'Party_First_Name')].join('|');
   const externalId = `${caseNumber}:${partyType}:${partyName}`.toLowerCase();
-  const safeRecord = sanitizeBrowardRecord(record);\n  const hash = createHash('sha256').update(JSON.stringify(safeRecord)).digest('hex');
+  const safeRecord = sanitizeBrowardRecord(record);
+  const hash = createHash('sha256').update(JSON.stringify(safeRecord)).digest('hex');
   const observation = await queryPg<{ inserted: boolean }>(
     `INSERT INTO public.source_observations
       (source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
