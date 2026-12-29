@@ -353,9 +353,9 @@ export async function lookupProbateCandidateOnSocrataAssessor(sourceId:string,ca
   if(!sourceResult) throw new Error('Database query did not return a source row.');
   const source=sourceResult.rows[0];
   if(!source || source.provider!=='socrata' || source.source_kind!=='assessor_parcel') throw new Error('Targeted lookup requires a registered Socrata assessor source.');
-  if(source.authorization_status!=='approved_open_license') throw new Error('Targeted lookup source is not approved for automated access.');
+  if(!['approved_open_license','approved_contract'].includes(String(source.authorization_status))) throw new Error('Targeted lookup source is not approved for automated access.');
   const metadata=source.source_metadata?.targeted_lookup;
-  if(!metadata || metadata.enabled!==true || metadata.reviewed!==true) throw new Error('Targeted lookup requires a reviewed field mapping and explicit source enablement.');
+  if(!metadata || metadata.enabled!==true || metadata.reviewed!==true || metadata.automation_permitted!==true || !String(metadata.permission_evidence||'').startsWith('https://')) throw new Error('Targeted lookup requires a reviewed field mapping, explicit automation permission, and official permission evidence.');
   const ownerField=String(metadata.owner_field||'');
   const countyField=metadata.county_field ? String(metadata.county_field) : '';
   if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ownerField) || (countyField && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(countyField))) throw new Error('Targeted lookup field mapping is invalid.');
