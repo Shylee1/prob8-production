@@ -207,7 +207,7 @@ export function normalizeOwnerNameForMatch(value: string): string {
   return name.toUpperCase().replace(/[^A-Z0-9]/g,'');
 }
 
-type ActiveProbateOwner = { case_number: string; subject_name: string | null; event_type: string | null };
+type ActiveProbateOwner = { case_number: string; county_name: string; subject_name: string | null; event_type: string | null };
 type ActiveProbateOwnerIndex = Map<string, ActiveProbateOwner[]>;
 
 export function buildProbateOwnerMatchKey(state: string, county: string, ownerName: string): string {
