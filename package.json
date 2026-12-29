@@ -13,6 +13,7 @@
     "test": "tsx --test src/utils/*.test.ts src/server/*.test.ts",
     "hydrate:us": "tsx src/server/hydrateUsCli.ts",
     "sync:courthouse": "tsx src/server/courthouseSyncCli.ts",
+    "lookup:probate-candidate": "tsx src/server/lookupProbateCandidateCli.ts",
     "sync:android": "npx cap sync android",
     "build:android": "npm run build && npx cap sync android",
     "test:unit": "tsx --test src/utils/*.test.ts",
