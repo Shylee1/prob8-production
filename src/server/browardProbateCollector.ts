@@ -310,7 +310,7 @@ async function persistBrowardCaseDetails(
        ON CONFLICT(source_id,external_case_id,event_type,event_date) DO UPDATE SET
          subject_name=COALESCE(NULLIF(EXCLUDED.subject_name,''),public.probate_case_events.subject_name),
          raw_payload=EXCLUDED.raw_payload,observed_at=now()`,
-      [sourceId, caseNumber, caseNumber, description, eventDate || '', subject, JSON.stringify(safeEvent)]
+      [sourceId, caseNumber, caseNumber, `DOCKET_EVENT: ${description}`, eventDate || '', subject, JSON.stringify(safeEvent)]
     );
     eventCount++;
   }
