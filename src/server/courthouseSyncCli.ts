@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import 'dotenv/config';
 import {
   TOTAL_US_COUNTIES,
@@ -132,7 +133,7 @@ async function main() {
   if (jitterMinutes > 0 && !force) {
     // Bounded initial startup jitter so GitHub Actions cron waves spread across the 20–30+ min window
     const maxWaitMs = Math.min(jitterMinutes * 60_000, 30 * 60_000);
-    const delayMs = Math.round(Math.random() * maxWaitMs);
+    const delayMs = crypto.randomInt(0, maxWaitMs + 1);
     console.log(JSON.stringify({ event: 'courthouse_sync_jitter_wait', delayMs, jitterMinutes }));
     await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, 2500)));
   }

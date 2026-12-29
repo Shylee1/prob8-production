@@ -79,7 +79,13 @@ export const AffiliatePortalView: React.FC<AffiliatePortalViewProps> = ({
       .replace(/[^a-zA-Z0-9]/g, '')
       .toUpperCase()
       .slice(0, 7);
-    return `${clean || 'PROB8'}${Math.floor(10 + Math.random() * 89)}`;
+    const random = new Uint32Array(1);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(random);
+    } else {
+      random[0] = Date.now() >>> 0;
+    }
+    return `${clean || 'PROB8'}${random[0].toString(36).slice(0, 6).toUpperCase()}`;
   });
   const [payoutMethod, setPayoutMethod] = useState<'PayPal' | 'ACH Bank Transfer'>('PayPal');
   const [payoutDestination, setPayoutDestination] = useState(currentUserEmail || '');

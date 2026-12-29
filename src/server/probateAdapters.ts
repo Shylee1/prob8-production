@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { CountyPortalRecord } from './persistenceStore.ts';
 import { US_STATES } from '../utils/usStates.ts';
 import { canAutomateSource, type CourtSourceId } from './sourceAccessPolicy.ts';
@@ -372,7 +373,7 @@ export function buildCountySearchUrl(
  */
 export function computeJitteredDelayMs(
   adapter: Pick<AdapterAuditProfile, 'baseDelayMs' | 'jitterMaxMs'>,
-  randomValue = Math.random()
+  randomValue = crypto.randomInt(0, 1_000_001) / 1_000_000
 ): number {
   const clamped = Math.max(0, Math.min(1, randomValue));
   return Math.round(adapter.baseDelayMs + adapter.jitterMaxMs * clamped);

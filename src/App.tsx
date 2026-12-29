@@ -171,11 +171,13 @@ function ViewLoadingFallback() {
   );
 }
 
+let fallbackIdCounter = 0;
+
 function createId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID()}`;
   }
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  return `${prefix}-${Date.now().toString(36)}-${(++fallbackIdCounter).toString(36)}`;
 }
 
 function getInitialDarkTheme(): boolean {
