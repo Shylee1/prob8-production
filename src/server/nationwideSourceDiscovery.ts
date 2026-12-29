@@ -329,6 +329,80 @@ async function persistAssessorMatch(source:any, record:any, externalId:string, o
     }
   }
 }
+export function buildSocrataOwnerLookupUrl(apiUrl:string, ownerField:string, ownerName:string, countyField?:string, countyName?:string, limit=25):string {
+  const validField=(value:string)=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
+  if(!validField(ownerField) || (countyField && !validField(countyField))) throw new Error('Targeted lookup field mapping is invalid.');
+  const escape=(value:string)=>value.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+  const clauses=[`${ownerField} = '${escape(ownerName)}'`];
+  if(countyField && countyName) clauses.push(`${countyField} = '${escape(countyName)}'`);
+  const url=new URL(apiUrl);
+  url.searchParams.set('$where',clauses.join(' AND '));
+  url.searchParams.set('$limit',String(Math.min(25,Math.max(1,Math.trunc(limit)))));
+  url.searchParams.set('$order',':updated_at DESC');
+  return url.toString();
+}
+
+/**
+ * Searches an assessor dataset for one active probate candidate at a time.
+ * It deliberately does not enumerate the assessor dataset or infer access rights:
+ * source authorization and a reviewed exact-field mapping are prerequisites.
+ */
+export async function lookupProbateCandidateOnSocrataAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const sourceResult=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!sourceResult) throw new Error('Database query did not return a source row.');
+  const source=sourceResult.rows[0];
+  if(!source || source.provider!=='socrata' || source.source_kind!=='assessor_parcel') throw new Error('Targeted lookup requires a registered Socrata assessor source.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Targeted lookup source is not approved for automated access.');
+  const metadata=source.source_metadata?.targeted_lookup;
+  if(!metadata || metadata.enabled!==true || metadata.reviewed!==true) throw new Error('Targeted lookup requires a reviewed field mapping and explicit source enablement.');
+  const ownerField=String(metadata.owner_field||'');
+  const countyField=metadata.county_field ? String(metadata.county_field) : '';
+  if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ownerField) || (countyField && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(countyField))) throw new Error('Targeted lookup field mapping is invalid.');
+  const candidateResult=await queryPg('SELECT * FROM public.probate_property_candidates WHERE candidate_id=$1 AND state_code=$2 AND lower(county_name)=lower($3)',[candidateId,source.jurisdiction_state,source.jurisdiction_county]);
+  if(!candidateResult) throw new Error('Database query did not return candidate state.');
+  const candidate=candidateResult.rows[0];
+  if(!candidate || !candidate.decedent_name || !isActiveProbateStatus(String(candidate.case_status||''))) throw new Error('Targeted lookup requires an active probate candidate with a decedent name in the same county.');
+  const queryHash=digest({sourceId,candidateId,ownerName:normalizeOwnerNameForMatch(String(candidate.decedent_name))});
+  const audit=await queryPg(`INSERT INTO public.source_targeted_lookup_runs(source_id,candidate_id,query_sha256,status)
+    VALUES($1,$2,$3,'running') RETURNING id`,[sourceId,candidateId,queryHash]);
+  if(!audit) throw new Error('Could not create targeted lookup audit record.');
+  const runId=audit.rows[0].id;
+  let received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    const interval=Math.min(60000,Math.max(5000,Number(metadata.internal_min_interval_ms)||10000));
+    await wait(interval);
+    const url=buildSocrataOwnerLookupUrl(String(source.api_url),ownerField,String(candidate.decedent_name),countyField,String(source.jurisdiction_county||''),Number(metadata.max_results)||25);
+    const rows=await getJson(url);
+    if(!Array.isArray(rows)) throw new Error('Socrata targeted lookup returned a non-array response.');
+    received=rows.length;
+    const ownerIndex=await loadActiveProbateOwnerIndex(source);
+    for(let i=0;i<rows.length;i++){
+      const row=rows[i];
+      if(!row || typeof row!=='object'){rejected++;continue;}
+      const safeRow=sanitizePublicRecord(row as Record<string,unknown>);
+      const returnedOwner=normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow));
+      if(returnedOwner!==normalizeOwnerNameForMatch(String(candidate.decedent_name))){rejected++;continue;}
+      const externalId=socrataRecordId(safeRow,i);
+      const hash=digest(safeRow);
+      const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+      if(!prior) throw new Error('Database query did not return observation state.');
+      await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+        ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+        [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
+      if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+      await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
+    }
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='completed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected]);
+    return {pages:1,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='failed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6,error_message=$7 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected,message]);
+    throw error;
+  }
+}
+
 export function buildSocrataPageUrl(apiUrl:string,offset:number,mode:'initial'|'incremental',lastSuccessAt?:string|null):string {
   const url=new URL(apiUrl);
   url.searchParams.set('$limit',String(PAGE_SIZE));
