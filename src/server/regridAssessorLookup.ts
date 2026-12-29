@@ -16,6 +16,7 @@ const API_URL = 'https://app.regrid.com/api/v2/parcels/owner';
 const USER_AGENT = 'Prob8 Public Records Research/1.0 (+https://prob8.app/data-methodology)';
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+let verseCache: { expiresAt: number; features: any[] } | null = null;
 
 export function formatRegridOwnerQuery(value: string): string {
   const clean = value.trim()
@@ -71,7 +72,7 @@ export function normalizeRegridParcelFeature(feature: any): Record<string, unkno
 
 async function fetchRegridOwnerRecords(url: string, token: string): Promise<any> {
   const parsed = new URL(url);
-  if (parsed.protocol !== 'https:' || parsed.hostname !== API_HOST || parsed.pathname !== '/api/v2/parcels/owner') {
+  if (parsed.protocol !== 'https:' || parsed.hostname !== API_HOST || !parsed.pathname.startsWith('/api/v2/')) {
     throw new Error('Blocked invalid Regrid API URL.');
   }
   const response = await fetch(url, {
@@ -90,6 +91,42 @@ async function fetchRegridOwnerRecords(url: string, token: string): Promise<any>
   const payload = await response.json();
   if (payload?.error) throw new Error('Regrid API error: ' + String(payload.error.message || payload.error));
   return payload;
+}
+
+
+export function findRegridCountyPath(features: any[], stateCode: string, countyName: string): string {
+  const normalize = (value: unknown) => String(value || '').trim().replace(/[[:space:]]+county$/i, '').toLowerCase();
+  const matches = features.filter(feature => {
+    const properties = feature?.properties || feature || {};
+    const state = String(properties.state || properties.state2 || properties.admin1 || '').toUpperCase();
+    const county = properties.county || properties.admin2 || '';
+    const city = properties.city || properties.admin3 || '';
+    return state === stateCode.toUpperCase() && normalize(county) === normalize(countyName) && !String(city || '').trim();
+  });
+  if (matches.length !== 1) {
+    throw new Error('Regrid Verse did not return one unambiguous county path for ' + stateCode + ' / ' + countyName + '.');
+  }
+  const properties = matches[0]?.properties || matches[0];
+  const path = String(properties.path || properties.canonical_path || '');
+  if (!/^\/us\/[a-z]{2}\/[a-z0-9-]+$/i.test(path)) {
+    throw new Error('Regrid Verse returned an invalid county path.');
+  }
+  return path;
+}
+
+async function getRegridVerseFeatures(token: string): Promise<any[]> {
+  if (verseCache && verseCache.expiresAt > Date.now()) return verseCache.features;
+  const payload = await fetchRegridOwnerRecords('https://app.regrid.com/api/v2/verse?return_geometry=false', token);
+  const features = Array.isArray(payload.verse?.features) ? payload.verse.features
+    : Array.isArray(payload.features) ? payload.features
+    : Array.isArray(payload.verse) ? payload.verse : null;
+  if (!features) throw new Error('Regrid Verse returned no county metadata feature array.');
+  verseCache = { expiresAt: Date.now() + 6 * 60 * 60 * 1000, features };
+  return features;
+}
+
+async function resolveRegridCountyPath(token: string, stateCode: string, countyName: string): Promise<string> {
+  return findRegridCountyPath(await getRegridVerseFeatures(token), stateCode, countyName);
 }
 
 /**
@@ -126,26 +163,30 @@ export async function lookupProbateCandidateOnRegridAssessor(
     throw new Error('Regrid lookup requires reviewed API permission evidence and an enabled county mapping.');
   }
 
-  const countyPath = String(metadata.county_path || '');
-  if (!/^\/us\/[a-z]{2}\/[a-z0-9-]+$/i.test(countyPath)) {
-    throw new Error('Regrid source is missing its reviewed state/county path.');
-  }
-  if (countyPath.split('/')[2].toUpperCase() !== String(source.jurisdiction_state || '').toUpperCase()) {
-    throw new Error('Regrid county path does not match the registered source state.');
-  }
-
   const candidateResult = await queryPg(
-    "SELECT * FROM public.probate_property_candidates WHERE candidate_id=$1 AND state_code=$2 " +
-    "AND lower(regexp_replace(county_name,'[[:space:]]+county$','','i'))=" +
-    "lower(regexp_replace($3,'[[:space:]]+county$','','i'))",
-    [candidateId, source.jurisdiction_state, source.jurisdiction_county]
+    'SELECT * FROM public.probate_property_candidates WHERE candidate_id=$1',
+    [candidateId]
   );
   if (!candidateResult) throw new Error('Database query did not return candidate state.');
   const candidate: any = candidateResult.rows[0];
   if (!candidate || !candidate.decedent_name || !isActiveProbateStatus(String(candidate.case_status || ''))) {
-    throw new Error('Regrid lookup requires an active probate candidate with a decedent name in the same county.');
+    throw new Error('Regrid lookup requires an active probate candidate with a decedent name.');
   }
-
+  if (source.jurisdiction_state && String(source.jurisdiction_state).toUpperCase() !== String(candidate.state_code).toUpperCase()) {
+    throw new Error('Regrid source does not cover the candidate state.');
+  }
+  if (source.jurisdiction_county &&
+      String(source.jurisdiction_county).trim().replace(/[[:space:]]+county$/i, '').toLowerCase() !==
+      String(candidate.county_name).trim().replace(/[[:space:]]+county$/i, '').toLowerCase()) {
+    throw new Error('Regrid source does not cover the candidate county.');
+  }
+  const countyPath = String(metadata.county_path || '') ||
+    await resolveRegridCountyPath(token, String(candidate.state_code), String(candidate.county_name));
+  if (!/^\/us\/[a-z]{2}\/[a-z0-9-]+$/i.test(countyPath) ||
+      countyPath.split('/')[2].toUpperCase() !== String(candidate.state_code).toUpperCase()) {
+    throw new Error('Regrid Verse county path does not match the candidate jurisdiction.');
+  }
+  const candidateSource = { ...source, jurisdiction_state: candidate.state_code, jurisdiction_county: candidate.county_name };
   const ownerQuery = formatRegridOwnerQuery(String(candidate.decedent_name));
   const queryHash = digest({
     sourceId,
@@ -194,7 +235,7 @@ export async function lookupProbateCandidateOnRegridAssessor(
     if (!Array.isArray(features)) throw new Error('Regrid owner lookup returned no parcel feature array.');
     received = features.length;
 
-    const ownerIndex = await loadActiveProbateOwnerIndex(source);
+    const ownerIndex = await loadActiveProbateOwnerIndex(candidateSource);
     for (const feature of features) {
       const safeRow = normalizeRegridParcelFeature(feature);
       if (!safeRow) {
@@ -232,8 +273,8 @@ export async function lookupProbateCandidateOnRegridAssessor(
           sourceId,
           externalId,
           source.source_kind,
-          source.jurisdiction_state,
-          source.jurisdiction_county,
+          candidate.state_code,
+          candidate.county_name,
           JSON.stringify(safeRow),
           hash,
         ]
@@ -241,7 +282,7 @@ export async function lookupProbateCandidateOnRegridAssessor(
       if (prior.rowCount === 0) inserted++;
       else if (prior.rows[0].payload_sha256 === hash) unchanged++;
       else updated++;
-      await persistAssessorMatch(source, safeRow, externalId, ownerIndex);
+      await persistAssessorMatch(candidateSource, safeRow, externalId, ownerIndex);
     }
 
     await queryPg(
