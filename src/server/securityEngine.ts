@@ -128,15 +128,16 @@ export function verifyTotpCode(
 
 export class SecurityAndAuditEngine {
   private signingKey: string;
+  private readonly hasExplicitSigningKey: boolean;
   private secretLoadedFromPg = false;
   private revokedSessionIds = new Set<string>();
   private state: SecurityStoreState;
 
   constructor(signingKey?: string) {
-    this.signingKey =
-      signingKey ||
-      process.env.PROB8_SESSION_SECRET?.trim() ||
-      crypto.createHash('sha256').update(`${process.cwd()}|prob8-soc2-signing-key`).digest('hex');
+    const configuredKey = signingKey || process.env.PROB8_SESSION_SECRET?.trim();
+    this.hasExplicitSigningKey = Boolean(configuredKey);
+    // Never derive a production signing key from a predictable path or constant.
+    this.signingKey = configuredKey || crypto.randomBytes(32).toString('hex');
     this.state = {
       mfaSecrets: {},
       sessions: [],
@@ -146,11 +147,18 @@ export class SecurityAndAuditEngine {
   }
 
   async ensureSharedSigningKey(): Promise<string> {
-    if (this.secretLoadedFromPg || !isPostgresConfigured()) return this.signingKey;
+    if (this.secretLoadedFromPg) return this.signingKey;
+    if (!isPostgresConfigured()) {
+      if (process.env.NODE_ENV === 'production' && !this.hasExplicitSigningKey) {
+        throw new Error('Production authentication requires PROB8_SESSION_SECRET when PostgreSQL session storage is unavailable.');
+      }
+      this.secretLoadedFromPg = true;
+      return this.signingKey;
+    }
     const saved = await getSystemSettingPg<{ sessionSecret?: string }>('security_session_secret');
     if (saved?.sessionSecret) {
       this.signingKey = saved.sessionSecret;
-    } else if (!process.env.PROB8_SESSION_SECRET?.trim()) {
+    } else if (!this.hasExplicitSigningKey) {
       const generated = crypto.randomBytes(32).toString('hex');
       this.signingKey = generated;
       await setSystemSettingPg(
@@ -173,7 +181,8 @@ export class SecurityAndAuditEngine {
     ipAddress: string;
     userAgent: string;
     ttlMinutes?: number;
-  }): { token: string; refreshToken: string; session: ActiveSessionRecord } {
+  }): Promise<{ token: string; refreshToken: string; session: ActiveSessionRecord }> {
+    await this.ensureSharedSigningKey();
     const now = Date.now();
     const ttlMs = (params.ttlMinutes ?? 30) * 60_000;
     const sessionId = `sess-${crypto.randomBytes(12).toString('hex')}`;
@@ -201,12 +210,13 @@ export class SecurityAndAuditEngine {
     ];
 
     if (isPostgresConfigured()) {
-      void queryPg(
+      const persisted = await queryPg(
         `INSERT INTO public.user_sessions (
            session_id, user_id, email, role, portal_scope, home_state,
            refresh_token_hash, ip_address, user_agent, issued_at, last_rotated_at, expires_at, revoked
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, FALSE)
-         ON CONFLICT (session_id) DO NOTHING`,
+         ON CONFLICT (session_id) DO NOTHING
+         RETURNING session_id`,
         [
           session.sessionId,
           toDeterministicUuid(session.userId || session.email),
@@ -221,7 +231,10 @@ export class SecurityAndAuditEngine {
           session.lastRotatedAt,
           session.expiresAt,
         ]
-      ).catch(() => null);
+      );
+      if (!persisted || persisted.rowCount !== 1) {
+        throw new Error('Session could not be durably persisted; refusing to issue an untracked session token.');
+      }
     }
 
     return { token: this.signSessionPayload(session), refreshToken: rawRefresh, session };
@@ -296,26 +309,28 @@ export class SecurityAndAuditEngine {
         'SELECT revoked, expires_at FROM public.user_sessions WHERE session_id = $1 LIMIT 1',
         [verified.sessionId]
       ).catch(() => null);
-      if (res && res.rows[0]) {
-        if (res.rows[0].revoked || Date.parse(res.rows[0].expires_at) < Date.now()) {
-          this.revokedSessionIds.add(verified.sessionId);
-          return null;
-        }
+      const row = res?.rows[0];
+      // Database-backed sessions fail closed: a missing row or unavailable DB is not a valid session.
+      if (!row || row.revoked || Date.parse(row.expires_at) <= Date.now()) {
+        this.revokedSessionIds.add(verified.sessionId);
+        return null;
       }
     }
     return verified;
   }
 
-  rotateSessionToken(token: string): { token: string; refreshToken: string; session: ActiveSessionRecord } | null {
-    const current = this.verifySessionToken(token);
+  async rotateSessionToken(token: string): Promise<{ token: string; refreshToken: string; session: ActiveSessionRecord } | null> {
+    const current = await this.verifySessionTokenAsync(token);
     if (!current) return null;
+    if (isPostgresConfigured()) {
+      const revoked = await queryPg(
+        'UPDATE public.user_sessions SET revoked = TRUE WHERE session_id = $1 AND revoked = FALSE RETURNING session_id',
+        [current.sessionId]
+      ).catch(() => null);
+      if (!revoked || revoked.rowCount !== 1) return null;
+    }
     current.revoked = true;
     this.revokedSessionIds.add(current.sessionId);
-    if (isPostgresConfigured()) {
-      void queryPg('UPDATE public.user_sessions SET revoked = TRUE WHERE session_id = $1', [
-        current.sessionId,
-      ]).catch(() => null);
-    }
     return this.issueSessionToken({
       userId: current.userId,
       email: current.email,
@@ -338,48 +353,23 @@ export class SecurityAndAuditEngine {
     if (!sessionId || this.revokedSessionIds.has(sessionId)) return null;
     const suppliedHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
 
-    const mem = this.state.sessions.find((s) => s.sessionId === sessionId);
-    if (mem) {
-      if (mem.revoked || !mem.refreshTokenHash || mem.refreshTokenHash !== suppliedHash) {
-        return null;
-      }
-      mem.revoked = true;
-      this.revokedSessionIds.add(mem.sessionId);
-      if (isPostgresConfigured()) {
-        await queryPg('UPDATE public.user_sessions SET revoked = TRUE WHERE session_id = $1', [
-          mem.sessionId,
-        ]).catch(() => null);
-      }
-      return this.issueSessionToken({
-        userId: mem.userId,
-        email: mem.email,
-        role: mem.role,
-        portalScope: mem.portalScope,
-        homeState: mem.homeState,
-        ipAddress,
-        userAgent,
-      });
-    }
-
     if (isPostgresConfigured()) {
-      const res = await queryPg<{
+      // Atomic compare-and-revoke prevents two concurrent refreshes from both succeeding.
+      const result = await queryPg<{
         user_id: string;
         email: string;
         role: 'admin' | 'member';
         portal_scope: 'investor' | 'affiliate' | 'admin';
         home_state: string | null;
-        refresh_token_hash: string | null;
-        revoked: boolean;
       }>(
-        'SELECT user_id, email, role, portal_scope, home_state, refresh_token_hash, revoked FROM public.user_sessions WHERE session_id = $1 LIMIT 1',
-        [sessionId]
+        'UPDATE public.user_sessions SET revoked = TRUE ' +
+        'WHERE session_id = $1 AND refresh_token_hash = $2 AND revoked = FALSE AND expires_at > now() ' +
+        'RETURNING user_id, email, role, portal_scope, home_state',
+        [sessionId, suppliedHash]
       ).catch(() => null);
-      const row = res?.rows[0];
-      if (!row || row.revoked || !row.refresh_token_hash || row.refresh_token_hash !== suppliedHash) {
-        return null;
-      }
+      const row = result?.rows[0];
+      if (!row) return null;
       this.revokedSessionIds.add(sessionId);
-      await queryPg('UPDATE public.user_sessions SET revoked = TRUE WHERE session_id = $1', [sessionId]).catch(() => null);
       return this.issueSessionToken({
         userId: String(row.user_id || row.email),
         email: row.email,
@@ -391,9 +381,20 @@ export class SecurityAndAuditEngine {
       });
     }
 
-    return null;
+    const mem = this.state.sessions.find((s) => s.sessionId === sessionId);
+    if (!mem || mem.revoked || !mem.refreshTokenHash || mem.refreshTokenHash !== suppliedHash) return null;
+    mem.revoked = true;
+    this.revokedSessionIds.add(mem.sessionId);
+    return this.issueSessionToken({
+      userId: mem.userId,
+      email: mem.email,
+      role: mem.role,
+      portalScope: mem.portalScope,
+      homeState: mem.homeState,
+      ipAddress,
+      userAgent,
+    });
   }
-
   listUserSessions(email: string): ActiveSessionRecord[] {
     const target = email.trim().toLowerCase();
     const now = Date.now();
@@ -402,9 +403,22 @@ export class SecurityAndAuditEngine {
     );
   }
 
-  revokeSession(email: string, sessionId: string): boolean {
+  async revokeSession(email: string, sessionId: string): Promise<boolean> {
     const target = email.trim().toLowerCase();
     let changed = false;
+    if (isPostgresConfigured()) {
+      const result = sessionId === 'ALL'
+        ? await queryPg(
+            'UPDATE public.user_sessions SET revoked = TRUE WHERE lower(email) = $1 AND revoked = FALSE RETURNING session_id',
+            [target]
+          ).catch(() => null)
+        : await queryPg(
+            'UPDATE public.user_sessions SET revoked = TRUE WHERE lower(email) = $1 AND session_id = $2 AND revoked = FALSE RETURNING session_id',
+            [target, sessionId]
+          ).catch(() => null);
+      if (!result) throw new Error('Session revocation could not be persisted; refusing to report success.');
+      changed = result.rowCount > 0;
+    }
     this.state.sessions = this.state.sessions.map((s) => {
       if (s.email === target && (sessionId === 'ALL' || s.sessionId === sessionId)) {
         changed = true;
@@ -413,21 +427,7 @@ export class SecurityAndAuditEngine {
       }
       return s;
     });
-    if (sessionId !== 'ALL') {
-      this.revokedSessionIds.add(sessionId);
-    }
-    if (isPostgresConfigured()) {
-      if (sessionId === 'ALL') {
-        void queryPg('UPDATE public.user_sessions SET revoked = TRUE WHERE lower(email) = $1', [
-          target,
-        ]).catch(() => null);
-      } else {
-        void queryPg(
-          'UPDATE public.user_sessions SET revoked = TRUE WHERE lower(email) = $1 AND session_id = $2',
-          [target, sessionId]
-        ).catch(() => null);
-      }
-    }
+    if (sessionId !== 'ALL') this.revokedSessionIds.add(sessionId);
     return changed;
   }
 

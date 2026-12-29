@@ -26,7 +26,7 @@ test('TOTP MFA enrollment and challenge verification succeed on valid 6-digit to
 test('Rotating HMAC session tokens issue, verify, rotate cleanly, and revoke active sessions', () => {
   const sec = new SecurityAndAuditEngine('test-secret-key-123');
 
-  const issued = sec.issueSessionToken({
+  const issued = await sec.issueSessionToken({
     userId: 'u-1',
     email: 'busapower07@gmail.com',
     role: 'admin',
@@ -40,12 +40,12 @@ test('Rotating HMAC session tokens issue, verify, rotate cleanly, and revoke act
   assert.equal(verified.email, 'busapower07@gmail.com');
   assert.equal(verified.role, 'admin');
 
-  const rotated = sec.rotateSessionToken(issued.token);
+  const rotated = await sec.rotateSessionToken(issued.token);
   assert.ok(rotated);
   assert.equal(sec.verifySessionToken(issued.token), null);
   assert.ok(sec.verifySessionToken(rotated.token));
 
-  sec.revokeSession('busapower07@gmail.com', rotated.session.sessionId);
+  await sec.revokeSession('busapower07@gmail.com', rotated.session.sessionId);
   assert.equal(sec.verifySessionToken(rotated.token), null);
 });
 
