@@ -10,7 +10,7 @@ if(!sourceId || !candidateId){
   process.exit(2);
 }
 try{
-  const result=await lookupProbateCandidateOnSocrataAssessor(sourceId,candidateId);
+  const result=await lookupProbateCandidateOnAssessor(sourceId,candidateId);
   console.log(JSON.stringify({event:'probate_candidate_assessor_lookup_complete',sourceId,candidateId,...result}));
 }catch(error){
   console.error('[lookup:probate-candidate] failed:',error instanceof Error?error.message:String(error));
