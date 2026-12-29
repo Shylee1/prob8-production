@@ -207,6 +207,35 @@ export function normalizeOwnerNameForMatch(value: string): string {
   return name.toUpperCase().replace(/[^A-Z0-9]/g,'');
 }
 
+type ActiveProbateOwner = { case_number: string; subject_name: string | null; event_type: string | null };
+type ActiveProbateOwnerIndex = Map<string, ActiveProbateOwner[]>;
+
+export function buildProbateOwnerMatchKey(state: string, county: string, ownerName: string): string {
+  return `${state.toUpperCase()}|${county.trim().toLowerCase()}|${normalizeOwnerNameForMatch(ownerName)}`;
+}
+
+async function loadActiveProbateOwnerIndex(source: any): Promise<ActiveProbateOwnerIndex> {
+  const state=String(source.jurisdiction_state||'').toUpperCase();
+  if(!/^[A-Z]{2}$/.test(state)) return new Map();
+  const county=String(source.jurisdiction_county||'');
+  const result=await queryPg<ActiveProbateOwner>(
+    `SELECT DISTINCT ON (case_number,county_name) case_number,county_name,subject_name,event_type
+     FROM public.probate_case_events
+     WHERE state_code=$1 AND ($2='' OR lower(county_name)=lower($2))
+     ORDER BY case_number,county_name,event_date DESC NULLS LAST`,
+    [state,county]
+  );
+  const index:ActiveProbateOwnerIndex=new Map();
+  for(const row of result?.rows??[]){
+    if(!row.subject_name || !isActiveProbateStatus(row.event_type||'')) continue;
+    const key=buildProbateOwnerMatchKey(state,row.county_name,row.subject_name);
+    const existing=index.get(key)??[];
+    existing.push(row);
+    index.set(key,existing);
+  }
+  return index;
+}
+
 export function isActiveProbateStatus(status: string): boolean {
   const value=status.trim().toLowerCase();
   if(!value || /unknown|closed|disposed|dismissed|withdrawn|terminated|finalized|inactive|cancelled|canceled|denied|transferred/.test(value)) return false;
@@ -250,7 +279,7 @@ async function persistProbateEvent(source:any, record:any, externalId:string):Pr
       [candidateId,state,county,caseNumber,decedent,eventDate,address,apn,status,JSON.stringify({sourceId:source.id,externalId,sourceUrl,record})]);
   }
 }
-async function persistAssessorMatch(source:any, record:any, externalId:string):Promise<void>{
+async function persistAssessorMatch(source:any, record:any, externalId:string, ownerIndex:ActiveProbateOwnerIndex):Promise<void>{
   if(!['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind))) return;
   const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
   const county=fieldValue(record,/^(county|county_name|court_county)$/)||String(source.jurisdiction_county||'');
@@ -274,19 +303,8 @@ async function persistAssessorMatch(source:any, record:any, externalId:string):P
   // Exact owner-name matches create reviewable property candidates when the
   // court feed did not expose a situs address. They are not title verification.
   if(ownerName && (apn || address)){
-    const matches=await queryPg<{case_number:string;subject_name:string|null;event_type:string|null}>(
-      `SELECT DISTINCT ON (case_number) case_number,subject_name,event_type
-       FROM public.probate_case_events
-       WHERE state_code=$1 AND lower(county_name)=lower($2)
-         AND regexp_replace(upper(
-           CASE WHEN position(',' in COALESCE(subject_name,''))>0 THEN
-             concat_ws(' ',NULLIF(trim(split_part(subject_name,',',2)),''),NULLIF(trim(split_part(subject_name,',',3)),''),NULLIF(trim(split_part(subject_name,',',1)),''))
-           ELSE regexp_replace(COALESCE(subject_name,''),'^(IN RE[[:space:]]+)?ESTATE OF[[:space:]:]*','','i') END
-         ),'[^A-Z0-9]','','g')=$3
-       ORDER BY case_number,event_date DESC NULLS LAST`,
-      [state,county,ownerName]
-    );
-    for(const match of (matches?.rows ?? []).filter((row)=>isActiveProbateStatus(row.event_type||''))){
+    const matches=ownerIndex.get(buildProbateOwnerMatchKey(state,county,ownerName))??[];
+    for(const match of matches){
       const candidateId=digest({state,county:county.toLowerCase(),caseNumber:match.case_number.toLowerCase()});
       await queryPg(`INSERT INTO public.probate_property_candidates
         (candidate_id,state_code,county_name,case_number,decedent_name,property_address,parcel_apn,case_status,court_evidence,last_case_check_at,last_property_check_at,assessor_source_id,assessor_record_id,assessor_evidence)
