@@ -155,56 +155,58 @@ export async function importLicensedProbateFile(
     throw new Error('Licensed probate import exceeds the reviewed max_records_per_run limit.');
   }
 
+  const runMode = source.last_success_at ? 'incremental' : 'initial';
   const run = await queryPg(
-    "INSERT INTO public.source_ingestion_runs(source_id,run_mode,metrics) VALUES($1,'initial',$2::jsonb) RETURNING id",
-    [sourceId, JSON.stringify({ feedType: 'licensed_probate_file', fileHash, format, received: rawRecords.length })]
+    "INSERT INTO public.source_ingestion_runs(source_id,run_mode,metrics) VALUES($1,$2,$3::jsonb) RETURNING id",
+    [sourceId, runMode, JSON.stringify({ feedType: 'licensed_probate_file', fileHash, format, received: rawRecords.length })]
   );
   if (!run) throw new Error('Could not create licensed probate ingestion audit record.');
   const runId = run.rows[0].id;
   let inserted = 0, updated = 0, unchanged = 0, rejected = 0, active = 0;
   try {
     for (const raw of rawRecords) {
+      let normalized: Record<string, string>;
       try {
-        const normalized = normalizeLicensedProbateRecord(raw, mapping as LicensedProbateFieldMap);
-        if (!isActiveProbateStatus(normalized.case_status)) {
-          rejected++;
-          continue;
-        }
-        active++;
-        const externalId = normalized.external_id ||
-          digest([normalized.state, normalized.county.toLowerCase(), normalized.case_number.toLowerCase()]);
-        const payload = {
-          state: normalized.state,
-          county: normalized.county,
-          case_number: normalized.case_number,
-          decedent_name: normalized.decedent_name,
-          case_status: normalized.case_status,
-          filing_date: normalized.filing_date,
-          property_address: normalized.property_address,
-          parcel_id: normalized.parcel_id,
-          source_url: normalized.source_url,
-        };
-        const hash = digest(payload);
-        const prior = await queryPg(
-          'SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',
-          [sourceId, externalId]
-        );
-        if (!prior) throw new Error('Database query did not return source observation state.');
-        await queryPg(
-          "INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256) " +
-          "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7) " +
-          "ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload," +
-          "payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true",
-          [sourceId, externalId, source.source_kind, normalized.state, normalized.county, JSON.stringify(payload), hash]
-        );
-        if (prior.rowCount === 0) inserted++;
-        else if (prior.rows[0].payload_sha256 === hash) unchanged++;
-        else updated++;
-        await persistProbateEvent(source, payload, externalId);
-      } catch (error) {
-        if (error instanceof Error && error.message.startsWith('Database query')) throw error;
+        normalized = normalizeLicensedProbateRecord(raw, mapping as LicensedProbateFieldMap);
+      } catch {
         rejected++;
+        continue;
       }
+      if (!isActiveProbateStatus(normalized.case_status)) {
+        rejected++;
+        continue;
+      }
+      active++;
+      const externalId = normalized.external_id ||
+        digest([normalized.state, normalized.county.toLowerCase(), normalized.case_number.toLowerCase()]);
+      const payload = {
+        state: normalized.state,
+        county: normalized.county,
+        case_number: normalized.case_number,
+        decedent_name: normalized.decedent_name,
+        case_status: normalized.case_status,
+        filing_date: normalized.filing_date,
+        property_address: normalized.property_address,
+        parcel_id: normalized.parcel_id,
+        source_url: normalized.source_url,
+      };
+      const hash = digest(payload);
+      const prior = await queryPg(
+        'SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',
+        [sourceId, externalId]
+      );
+      if (!prior) throw new Error('Database query did not return source observation state.');
+      await queryPg(
+        "INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256) " +
+        "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7) " +
+        "ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload," +
+        "payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true",
+        [sourceId, externalId, source.source_kind, normalized.state, normalized.county, JSON.stringify(payload), hash]
+      );
+      if (prior.rowCount === 0) inserted++;
+      else if (prior.rows[0].payload_sha256 === hash) unchanged++;
+      else updated++;
+      await persistProbateEvent(source, payload, externalId);
     }
 
     await queryPg(
