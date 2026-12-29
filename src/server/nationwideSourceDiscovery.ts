@@ -181,6 +181,12 @@ export function extractParcelOwnerName(record: Record<string, unknown>): string 
   return fieldValue(record,/^(?:owner|owner_name|ownername|own_name|own_name1|own_name_1|ownr_name|taxpayer_name)$/i);
 }
 
+export function isActiveProbateStatus(status: string): boolean {
+  const value=status.trim().toLowerCase();
+  if(!value || /unknown|closed|disposed|dismissed|withdrawn|terminated|finalized|inactive|cancelled|canceled|denied|transferred/.test(value)) return false;
+  return /open|active|pending|filed|undisposed|in progress|awaiting|probate/.test(value);
+}
+
 async function persistProbateEvent(source:any, record:any, externalId:string):Promise<void>{
   if(!['probate_docket','estate_notice'].includes(String(source.source_kind))) return;
   const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
@@ -204,7 +210,7 @@ async function persistProbateEvent(source:any, record:any, externalId:string):Pr
       parcel_apn=COALESCE(NULLIF(EXCLUDED.parcel_apn,''),public.probate_case_events.parcel_apn),
       raw_payload=EXCLUDED.raw_payload,observed_at=now()`,
     [source.id,externalId,state,county,caseNumber,status,eventDate,decedent,address,apn,sourceUrl,JSON.stringify(record)]);
-  if(address||apn){
+  if((address||apn)&&isActiveProbateStatus(status)){
     const candidateId=digest({state,county:county.toLowerCase(),caseNumber:caseNumber.toLowerCase()});
     await queryPg(`INSERT INTO public.probate_property_candidates
       (candidate_id,state_code,county_name,case_number,decedent_name,filing_date,property_address,parcel_apn,case_status,court_evidence,last_case_check_at)
@@ -251,7 +257,7 @@ async function persistAssessorMatch(source:any, record:any, externalId:string):P
        ORDER BY case_number,event_date DESC NULLS LAST`,
       [state,county,ownerName]
     );
-    for(const match of matches?.rows ?? []){
+    for(const match of (matches?.rows ?? []).filter((row)=>isActiveProbateStatus(row.event_type||''))){
       const candidateId=digest({state,county:county.toLowerCase(),caseNumber:match.case_number.toLowerCase()});
       await queryPg(`INSERT INTO public.probate_property_candidates
         (candidate_id,state_code,county_name,case_number,decedent_name,property_address,parcel_apn,case_status,court_evidence,last_case_check_at,last_property_check_at,assessor_source_id,assessor_record_id,assessor_evidence)
