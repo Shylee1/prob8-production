@@ -128,7 +128,10 @@ export function findRegridCountyMetadata(
   stateCode: string,
   countyName: string
 ): RegridCountyMetadata {
-  const normalize = (value: unknown) => String(value || '').trim().replace(/\\s+county$/i, '').toLowerCase();
+  const normalize = (value: unknown) => {
+    const clean = String(value || '').trim().toLowerCase();
+    return clean.endsWith(' county') ? clean.slice(0, -7) : clean;
+  };
   const matches = features.filter(feature => {
     const properties = feature?.properties || feature || {};
     const state = String(properties.state || properties.state2 || properties.admin1 || '').toUpperCase();
@@ -141,7 +144,9 @@ export function findRegridCountyMetadata(
   }
   const properties = matches[0]?.properties || matches[0];
   const path = String(properties.path || properties.canonical_path || '');
-  if (!/^\\/us\\/[a-z]{2}\\/[a-z0-9-]+$/i.test(path)) {
+  const pathParts = path.split('/');
+  if (pathParts.length !== 4 || pathParts[1] !== 'us' ||
+      !/^[a-z]{2}$/i.test(pathParts[2]) || !/^[a-z0-9-]+$/i.test(pathParts[3])) {
     throw new Error('Regrid Verse returned an invalid county path.');
   }
   return {
