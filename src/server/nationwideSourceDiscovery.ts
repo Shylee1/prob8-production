@@ -167,7 +167,7 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
 }
 
 const PRIVATE_CONTACT_FIELD = /(?:^|_)(?:date_of_birth|dob|ssn|social_security_number|email|phone|telephone|mobile|fax)(?:$|_)/i;
-const PRIVATE_MAILING_FIELD = /^(?:mailing_address|mailing_addr|mail_addr\\d*|owner_address|owner_mail(?:ing)?_address|own_addr\\d*|party_address|decedent_address|heir_address|executor_address|administrator_address|attorney_address|personal_representative_address)$/i;
+const PRIVATE_MAILING_FIELD = /^(?:mailing_address|mailing_addr|mail_addr[0-9]*|owner_address|owner_mail(?:ing)?_address|own_addr[0-9]*|party_address|decedent_address|heir_address|executor_address|administrator_address|attorney_address|personal_representative_address)$/i;
 
 export function sanitizePublicRecord(record: Record<string, unknown>): Record<string, unknown> {
   const safe: Record<string, unknown> = {};
@@ -373,7 +373,7 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
 export function parseArcgisCheckpoint(value: unknown): { layerIndex: number; offset: number } {
   if (value == null || value === '') return { layerIndex: 0, offset: 0 };
   const raw = String(value);
-  if (/^\\d+$/.test(raw)) return { layerIndex: 0, offset: Number(raw) };
+  if (/^[0-9]+$/.test(raw)) return { layerIndex: 0, offset: Number(raw) };
   try {
     const parsed = JSON.parse(raw);
     if (Number.isInteger(parsed.layerIndex) && parsed.layerIndex >= 0 &&
