@@ -300,6 +300,10 @@ export async function lookupProbateCandidateOnRegridAssessor(
       "records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6 WHERE id=$1",
       [runId, received, inserted, updated, unchanged, rejected]
     );
+    await queryPg(
+      "UPDATE public.data_sources SET last_checked_at=now(),last_success_at=now(),consecutive_failures=0 WHERE id=$1",
+      [sourceId]
+    );
     return { pages: 1, received, inserted, updated, unchanged, rejected };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
