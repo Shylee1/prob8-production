@@ -170,7 +170,7 @@ export async function upsertCensusCountyDirectory(
         record.countyName, record.sourceYear, record.latitude, record.longitude,
         record.landAreaSqMi, record.waterAreaSqMi, record.sourceUrl, record.sourceSha256
       );
-      return '(' + Array.from({ length: 13 }, (_, offset) => '.join(',') + ')';
+      return '(' + Array.from({ length: 13 }, (_, offset) => '$' + (base + offset + 1)).join(',') + ')';
     });
     const result = await queryPg(
       'INSERT INTO public.us_county_directory ' +
@@ -180,31 +180,7 @@ export async function upsertCensusCountyDirectory(
       'state_code=EXCLUDED.state_code,state_name=EXCLUDED.state_name,county_name=EXCLUDED.county_name,' +
       'source_year=EXCLUDED.source_year,latitude=EXCLUDED.latitude,longitude=EXCLUDED.longitude,' +
       'land_area_sq_mi=EXCLUDED.land_area_sq_mi,water_area_sq_mi=EXCLUDED.water_area_sq_mi,' +
-      'source_sha256=EXCLUDED.source_sha256,refreshed_at=now() ' +
-      'WHERE public.us_county_directory.source_sha256 IS DISTINCT FROM EXCLUDED.source_sha256 ' +
-      'RETURNING (xmax=0) AS inserted',
-      values
-    );
-    if (!result) throw new Error('Database did not confirm Census county directory persistence.');
-    for (const row of result.rows || []) {
-      changed += 1;
-      if (row.inserted === true) inserted += 1;
-      else updated += 1;
-    }
-  }
-  return { received: records.length, inserted, updated, unchanged: records.length - changed };
-}
- + (base + offset + 1)).join(',') + ')';
-    });
-    const result = await queryPg(
-      'INSERT INTO public.us_county_directory ' +
-      '(geoid,state_fips,county_fips,state_code,state_name,county_name,source_year,latitude,longitude,land_area_sq_mi,water_area_sq_mi,source_sha256) VALUES ' +
-      tuples.join(',') +
-      ' ON CONFLICT (geoid) DO UPDATE SET state_fips=EXCLUDED.state_fips,county_fips=EXCLUDED.county_fips,' +
-      'state_code=EXCLUDED.state_code,state_name=EXCLUDED.state_name,county_name=EXCLUDED.county_name,' +
-      'source_year=EXCLUDED.source_year,latitude=EXCLUDED.latitude,longitude=EXCLUDED.longitude,' +
-      'land_area_sq_mi=EXCLUDED.land_area_sq_mi,water_area_sq_mi=EXCLUDED.water_area_sq_mi,' +
-      'source_sha256=EXCLUDED.source_sha256,refreshed_at=now() ' +
+      'source_url=EXCLUDED.source_url,source_sha256=EXCLUDED.source_sha256,refreshed_at=now() ' +
       'WHERE public.us_county_directory.source_sha256 IS DISTINCT FROM EXCLUDED.source_sha256 ' +
       'RETURNING (xmax=0) AS inserted',
       values
