@@ -221,7 +221,7 @@ async function loadActiveProbateOwnerIndex(source: any): Promise<ActiveProbateOw
   const result=await queryPg<ActiveProbateOwner>(
     `SELECT DISTINCT ON (case_number,county_name) case_number,county_name,subject_name,event_type
      FROM public.probate_case_events
-     WHERE state_code=$1 AND ($2='' OR lower(county_name)=lower($2))
+     WHERE state_code=$1 AND ($2='' OR lower(county_name)=lower($2)) AND event_type NOT LIKE 'DOCKET_EVENT:%'
      ORDER BY case_number,county_name,event_date DESC NULLS LAST`,
     [state,county]
   );
@@ -238,7 +238,7 @@ async function loadActiveProbateOwnerIndex(source: any): Promise<ActiveProbateOw
 
 export function isActiveProbateStatus(status: string): boolean {
   const value=status.trim().toLowerCase();
-  if(!value || /unknown|closed|disposed|dismissed|withdrawn|terminated|finalized|inactive|cancelled|canceled|denied|transferred/.test(value)) return false;
+  if(!value || value.startsWith('docket_event:') || /unknown|closed|disposed|dismissed|withdrawn|terminated|finalized|inactive|cancelled|canceled|denied|transferred/.test(value)) return false;
   return /open|active|pending|filed|undisposed|in progress|awaiting|probate/.test(value);
 }
 
