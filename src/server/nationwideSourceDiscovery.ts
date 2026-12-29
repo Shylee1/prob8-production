@@ -350,7 +350,7 @@ export function buildArcgisOwnerLookupUrl(apiUrl:string, layerId:number, ownerFi
   const escape=(value:string)=>value.replace(/'/g,"''");
   const clauses=[`${ownerField} = '${escape(ownerName)}'`];
   if(countyField && countyName) clauses.push(`${countyField} = '${escape(countyName)}'`);
-  const url=new URL(`${base.toString().replace(/\\/$/,'')}/${layerId}/query`);
+  const url=new URL(`${base.toString().replace(/\/+$/, '')}/${layerId}/query`);
   url.searchParams.set('where',clauses.join(' AND '));
   url.searchParams.set('outFields','*');
   url.searchParams.set('returnGeometry','false');
