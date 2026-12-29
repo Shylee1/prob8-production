@@ -200,3 +200,10 @@ Prob8's county-only hydration path uses the official U.S. Census Bureau 2026 Nat
 - Run only after the `DATABASE_URL` secret is configured: `npm run hydrate:us -- --counties-only`.
 - The GitHub Actions workflow is manual and requires an explicit confirmation input. It does not run court searches or enable any courthouse adapter.
 - County-equivalent geography is a directory/index layer. It must never be counted as property inventory, probate cases, leads, or active listings.
+
+
+## County coverage reporting
+
+The Census directory supplies county geography only. Prob8 does not create one adapter per county. The reusable `county_data_coverage` view joins the county directory to the fixed source registry and counts only sources that have an approved authorization status, a configured adapter, and no pause reason. A source with no county assignment counts as statewide/nationwide only when its metadata or documented coverage explicitly says so; null county is not treated as nationwide coverage.
+
+Run `npm run coverage:us` after applying the source schema to produce a county-by-county report and state summaries for enabled probate and assessor sources. This is a coverage audit, not a claim that all counties are currently covered. It deliberately distinguishes the number of counties in the Census directory from counties with an operational probate source, an operational assessor source, or both.
