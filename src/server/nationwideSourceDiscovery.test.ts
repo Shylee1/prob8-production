@@ -22,6 +22,7 @@ describe('nationwide source discovery primitives',()=>{
     assert.equal(isActiveProbateStatus('Disposed'),false);
     assert.equal(isActiveProbateStatus('Closed'),false);
     assert.equal(isActiveProbateStatus('unknown'),false);
+    assert.equal(isActiveProbateStatus('DOCKET_EVENT: Petition Filed'),false);
   });
 
   it('only treats explicit situs/property fields as real-estate addresses',()=>{
