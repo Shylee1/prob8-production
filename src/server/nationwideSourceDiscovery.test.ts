@@ -1,10 +1,20 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier } from './nationwideSourceDiscovery.ts';
+import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, isActiveProbateStatus } from './nationwideSourceDiscovery.ts';
 import { buildBrowardDateWindows, buildBrowardSearchUrl, sanitizeBrowardRecord } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
+  it('matches assessor owners by name and excludes closed or unknown probate cases',()=>{
+    assert.equal(extractParcelOwnerName({OWN_NAME:'JANE Q SAMPLE'}),'JANE Q SAMPLE');
+    assert.equal(isActiveProbateStatus('Open'),'true'.replace('true','true')==='true');
+    assert.equal(isActiveProbateStatus('Petition Filed'),true);
+    assert.equal(isActiveProbateStatus('Pending'),true);
+    assert.equal(isActiveProbateStatus('Disposed'),false);
+    assert.equal(isActiveProbateStatus('Closed'),false);
+    assert.equal(isActiveProbateStatus('unknown'),false);
+  });
+
   it('only treats explicit situs/property fields as real-estate addresses',()=>{
     assert.equal(extractPropertyAddress({Party_Address:'executor mailing address',Mailing_Address:'PO Box 10',Address:'ambiguous address'}),'');
     assert.equal(extractPropertyAddress({Situs_Address:'100 Main St'}),'100 Main St');
