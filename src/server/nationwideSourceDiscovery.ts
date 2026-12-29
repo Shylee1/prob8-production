@@ -304,6 +304,22 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
   }
 }
 
+export function parseArcgisCheckpoint(value: unknown): { layerIndex: number; offset: number } {
+  if (value == null || value === '') return { layerIndex: 0, offset: 0 };
+  const raw = String(value);
+  if (/^\\d+$/.test(raw)) return { layerIndex: 0, offset: Number(raw) };
+  try {
+    const parsed = JSON.parse(raw);
+    if (Number.isInteger(parsed.layerIndex) && parsed.layerIndex >= 0 &&
+        Number.isInteger(parsed.offset) && parsed.offset >= 0) {
+      return { layerIndex: parsed.layerIndex, offset: parsed.offset };
+    }
+  } catch {
+    // Report a single deterministic error below; never silently restart an unknown cursor.
+  }
+  throw new Error('ArcGIS initial-ingestion checkpoint is invalid; refusing to restart at an unknown position.');
+}
+
 /** Collects only publicly shared ArcGIS Feature Services carrying explicit open-license metadata. */
 export async function collectApprovedArcgisSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
   if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
@@ -321,10 +337,11 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
   if(!run) throw new Error('Could not create source ingestion run.');
   const runId=run.rows[0].id;
   let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
-  let resumeLayerIndex=0;
-  let resumeOffset=0;
-  if(mode==='initial' && source.last_cursor){
-    try{
+  const checkpoint=mode==='initial' ? parseArcgisCheckpoint(source.last_cursor) : {layerIndex:0,offset:0};
+  const resumeLayerIndex=checkpoint.layerIndex;
+  const resumeOffset=checkpoint.offset;
+  if(resumeLayerIndex>layers.length) throw new Error('ArcGIS checkpoint references a layer outside the current service schema.');
+  try{
       const checkpoint=JSON.parse(String(source.last_cursor));
       if(Number.isInteger(checkpoint.layerIndex)&&Number.isInteger(checkpoint.offset)){
         resumeLayerIndex=Math.max(0,checkpoint.layerIndex);
