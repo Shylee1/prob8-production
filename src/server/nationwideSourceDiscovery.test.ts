@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
-import { buildBrowardDateWindows, buildBrowardSearchUrl, sanitizeBrowardRecord } from './browardProbateCollector.ts';
+import { buildBrowardDateWindows, buildBrowardSearchUrl, sanitizeBrowardRecord, isActiveBrowardCaseStatus } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
   it('keeps parcel situs data while dropping private contact and mailing fields',()=>{
@@ -38,6 +38,14 @@ describe('nationwide source discovery primitives',()=>{
     assert.deepEqual(inferSourceJurisdiction('County parcel service','County GIS','assessor parcel property tax Oklahoma'),{state:'OK',county:null});
     assert.deepEqual(inferSourceJurisdiction('Miami-Dade property appraiser','Miami-Dade County','assessor parcel Florida'),{state:'FL',county:null});
     assert.deepEqual(inferSourceJurisdiction('Generic parcel layer','Unknown publisher','assessor parcel'),{state:null,county:null});
+  });
+
+  it('only promotes active Broward docket statuses into property leads',()=>{
+    assert.equal(isActiveBrowardCaseStatus('Open'),true);
+    assert.equal(isActiveBrowardCaseStatus('Pending'),true);
+    assert.equal(isActiveBrowardCaseStatus('Disposed'),false);
+    assert.equal(isActiveBrowardCaseStatus('Closed'),false);
+    assert.equal(isActiveBrowardCaseStatus(''),false);
   });
 
   it('splits Broward date queries into inclusive windows no longer than 31 days',()=>{
