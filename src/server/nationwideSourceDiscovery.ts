@@ -14,7 +14,7 @@ interface Candidate {
   discoveryQuery: string; metadata: Record<string, unknown>;
 }
 export interface DiscoveryResult { queries: number; candidates: number; insertedOrUpdated: number; byKind: Record<string, number>; }
-export interface CollectionResult { pages: number; received: number; inserted: number; updated: number; unchanged: number; rejected: number; }
+export interface CollectionResult { pages: number; received: number; inserted: number; updated: number; unchanged: number; rejected: number; cached?: boolean; }
 const UA = 'Prob8 Public Records Research/1.0 (+https://prob8.app/data-methodology)';
 const TIMEOUT = 25_000;
 const PAGE_SIZE = 500;
