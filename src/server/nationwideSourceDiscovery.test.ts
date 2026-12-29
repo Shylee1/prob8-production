@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
-import { buildBrowardDateWindows, buildBrowardSearchUrl, sanitizeBrowardRecord, isActiveBrowardCaseStatus } from './browardProbateCollector.ts';
+import { buildBrowardDateWindows, buildBrowardSearchUrl, buildBrowardCaseDetailUrl, sanitizeBrowardRecord, isActiveBrowardCaseStatus } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
   it('keeps parcel situs data while dropping private contact and mailing fields',()=>{
@@ -38,6 +38,14 @@ describe('nationwide source discovery primitives',()=>{
     assert.deepEqual(inferSourceJurisdiction('County parcel service','County GIS','assessor parcel property tax Oklahoma'),{state:'OK',county:null});
     assert.deepEqual(inferSourceJurisdiction('Miami-Dade property appraiser','Miami-Dade County','assessor parcel Florida'),{state:'FL',county:null});
     assert.deepEqual(inferSourceJurisdiction('Generic parcel layer','Unknown publisher','assessor parcel'),{state:null,county:null});
+  });
+
+  it('builds case-detail requests only for documented Broward resources',()=>{
+    const url=new URL(buildBrowardCaseDetailUrl('/case/PRC850005056/events_and_documents','test-key'));
+    assert.equal(url.hostname,'api.browardclerk.org');
+    assert.equal(url.pathname,'/api/case/PRC850005056/events_and_documents.json');
+    assert.equal(url.searchParams.get('auth_key'),'test-key');
+    assert.throws(()=>buildBrowardCaseDetailUrl('https://attacker.example/case','test-key'),/outside the documented case resources/);
   });
 
   it('only promotes active Broward docket statuses into property leads',()=>{
