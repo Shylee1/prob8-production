@@ -10,6 +10,33 @@ describe('nationwide source discovery primitives',()=>{
     assert.deepEqual(safe,{FOLIO:'00123',SITUS_ADDRESS:'10 Main St',PROPERTY_ADDRESS:'10 Main St',OWN_NAME:'JANE SAMPLE',nested:{status:'open'}});
   });
 
+  it('retains explicit assessor owner mailing fields but keeps probate-party addresses filtered',()=>{
+    const assessor=sanitizePublicRecord({
+      OWN_NAME:'JANE SAMPLE',
+      OWN_ADDR1:'PO Box 9',
+      OWN_CITY:'Tulsa',
+      OWN_STATE:'OK',
+      OWN_ZIP:'74103',
+      MAILADD:'PO Box 9',
+      SITUS_ADDRESS:'10 Main St',
+      Party_Address:'personal mailing address',
+      Address:'ambiguous address',
+      Party_Email:'jane@example.com',
+    },{preserveAssessorOwnerMailing:true});
+    assert.equal(assessor.OWN_ADDR1,'PO Box 9');
+    assert.equal(assessor.OWN_CITY,'Tulsa');
+    assert.equal(assessor.OWN_STATE,'OK');
+    assert.equal(assessor.OWN_ZIP,'74103');
+    assert.equal(assessor.MAILADD,'PO Box 9');
+    assert.equal(assessor.SITUS_ADDRESS,'10 Main St');
+    assert.equal('Party_Address' in assessor,false);
+    assert.equal('Address' in assessor,false);
+    assert.equal('Party_Email' in assessor,false);
+
+    const probate=sanitizePublicRecord({OWN_ADDR1:'PO Box 9',Party_Address:'personal mailing address'});
+    assert.deepEqual(probate,{});
+  });
+
   it('matches assessor owners by name and excludes closed or unknown probate cases',()=>{
     assert.equal(extractParcelOwnerName({OWN_NAME:'JANE Q SAMPLE'}),'JANE Q SAMPLE');
     assert.equal(normalizeOwnerNameForMatch('Smith, John Raymond'),'JOHNRAYMONDSMITH');

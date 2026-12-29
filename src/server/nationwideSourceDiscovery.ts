@@ -173,8 +173,11 @@ const PRIVATE_CONTACT_FIELD = /(?:^|_)(?:date_of_birth|birth_date|birthdate|date
 const PRIVATE_MAILING_FIELD = /^(?:address|addr|address[0-9]*|addr[0-9]*|mailing_address|mailing_addr[0-9]*|mail_address|mail_addr[0-9]*|owner_address|owner_addr[0-9]*|owner_mail(?:ing)?_(?:address|addr[0-9]*)|own_addr[0-9]*|own_address|party_?(?:address|addr[0-9]*)|decedent_?(?:address|addr[0-9]*)|heir_?(?:address|addr[0-9]*)|executor_?(?:address|addr[0-9]*)|administrator_?(?:address|addr[0-9]*)|attorney_?(?:address|addr[0-9]*)|personal_representative_?(?:address|addr[0-9]*))$/i;
 
 const ASSESSOR_OWNER_MAILING_FIELDS = new Set([
-  'mailadd', 'mail_city', 'mail_state', 'mail_state2', 'mail_zip', 'mail_zip5',
-  'mailing_address', 'mailing_city', 'mailing_state', 'mailing_state2', 'mailing_zip',
+  'mailadd', 'mail_address', 'mail_addr', 'mailing_address', 'mailing_addr', 'mailingaddress',
+  'mail_city', 'mail_state', 'mail_state2', 'mail_zip', 'mail_zip5',
+  'mailing_city', 'mailing_state', 'mailing_state2', 'mailing_zip',
+  'own_addr1', 'own_addr2', 'own_address', 'own_city', 'own_state', 'own_zip', 'own_zip5',
+  'owner_mail_address', 'owner_mailing_address', 'owner_mail_addr', 'owner_mailing_addr',
 ]);
 
 export function sanitizePublicRecord(
@@ -405,7 +408,7 @@ export async function lookupProbateCandidateOnArcgisAssessor(sourceId:string,can
     received=payload.features.length;
     const ownerIndex=await loadActiveProbateOwnerIndex(source);
     for(let i=0;i<rows.length;i++){
-      const safeRow=sanitizePublicRecord(rows[i] as Record<string,unknown>);
+      const safeRow=sanitizePublicRecord(rows[i] as Record<string,unknown>, { preserveAssessorOwnerMailing: source.source_kind === 'assessor_parcel' });
       if(normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow))!==normalizeOwnerNameForMatch(String(candidate.decedent_name))){rejected++;continue;}
       const objectId=fieldValue(safeRow,/^(?:objectid|fid|parcel_id|apn|folio)$/i);
       if(!objectId){rejected++;continue;}
@@ -475,7 +478,7 @@ export async function lookupProbateCandidateOnSocrataAssessor(sourceId:string,ca
     for(let i=0;i<rows.length;i++){
       const row=rows[i];
       if(!row || typeof row!=='object'){rejected++;continue;}
-      const safeRow=sanitizePublicRecord(row as Record<string,unknown>);
+      const safeRow=sanitizePublicRecord(row as Record<string,unknown>, { preserveAssessorOwnerMailing: source.source_kind === 'assessor_parcel' });
       const returnedOwner=normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow));
       if(returnedOwner!==normalizeOwnerNameForMatch(String(candidate.decedent_name))){rejected++;continue;}
       const externalId=socrataRecordId(safeRow,i);
@@ -540,7 +543,7 @@ export async function collectApprovedSocrataSource(sourceId:string, mode:'initia
       pages++;received+=rows.length;
       for(let i=0;i<rows.length;i++){
         const row=rows[i];if(!row||typeof row!=='object'){rejected++;continue;}
-        const safeRow=sanitizePublicRecord(row as Record<string,unknown>);
+        const safeRow=sanitizePublicRecord(row as Record<string,unknown>, { preserveAssessorOwnerMailing: source.source_kind === 'assessor_parcel' });
         const externalId=socrataRecordId(safeRow,offset+i);const hash=digest(safeRow);
         const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
         if(!prior) throw new Error('Database query did not return observation state.');
@@ -635,7 +638,7 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
         for(let i=0;i<features.length;i++){
           const feature=features[i];const attrs=feature?.attributes;
           if(!attrs||typeof attrs!=='object'){rejected++;continue;}
-          const safeAttrs=sanitizePublicRecord(attrs as Record<string,unknown>);
+          const safeAttrs=sanitizePublicRecord(attrs as Record<string,unknown>, { preserveAssessorOwnerMailing: source.source_kind === 'assessor_parcel' });
           const externalId=String(safeAttrs.OBJECTID??safeAttrs.objectid??safeAttrs.FID??batch[i]??'');
           if(!externalId){rejected++;continue;}
           const payload={attributes:safeAttrs,geometry:feature.geometry??null,layerId:layer.id,layerName:layer.name??''};
