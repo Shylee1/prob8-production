@@ -188,7 +188,6 @@ Raw observations retain source ID, external record ID, original payload, payload
 
 The nationwide source inventory is a research deliverable, not something to infer from state landing-page links. Each state must be researched for its actual statewide case portal or county-by-county clerk portals, probate case codes, published access rules, search controls, coverage gaps and property-record systems. The source registry must contain those exact endpoints before claiming that a state is connected. The official state-court directory is a starting point for research, not a runtime source: https://www.dcbar.org/for-lawyers/external-resources/legal-links/courts-state-links.
 
-
 ## Census county-equivalent directory foundation
 
 Prob8's county-only hydration path uses the official U.S. Census Bureau 2026 National Counties Gazetteer, downloaded as one state file for each of the 50 states and Washington, D.C. The source provides county-equivalent GEOIDs, names, land/water area, and representative internal-point coordinates. It does not provide parcel ownership, situs addresses, assessor values, probate filings, or estate/property matches.
@@ -201,22 +200,11 @@ Prob8's county-only hydration path uses the official U.S. Census Bureau 2026 Nat
 - The GitHub Actions workflow is manual and requires an explicit confirmation input. It does not run court searches or enable any courthouse adapter.
 - County-equivalent geography is a directory/index layer. It must never be counted as property inventory, probate cases, leads, or active listings.
 
-
 ## County coverage reporting
 
 The Census directory supplies county geography only. Prob8 does not create one adapter per county. The reusable `county_data_coverage` view joins the county directory to the fixed source registry and counts only sources that have an approved authorization status, a configured adapter, and no pause reason. A source with no county assignment counts as statewide/nationwide only when its metadata or documented coverage explicitly says so; null county is not treated as nationwide coverage.
 
 Run `npm run coverage:us` after applying the source schema to produce a county-by-county report and state summaries for enabled probate and assessor sources. This is a coverage audit, not a claim that all counties are currently covered. It deliberately distinguishes the number of counties in the Census directory from counties with an operational probate source, an operational assessor source, or both.
-
-
-### Licensed nationwide assessor enrichment — Regrid API
-
-Prob8 now has a separate Regrid owner-search adapter so nationwide parcel enrichment does not require one custom API integration per county. Regrid documents a US parcel API with owner-name search, county-scoped `path` filtering, a maximum API result limit, and API token authentication. Its API documentation also describes a 10-concurrent / approximately 200-requests-per-minute rate ceiling and record-based billing; Prob8 uses a much more conservative internal default interval and caps each candidate lookup at 25 returned records.
-
-Migration `015_regrid_national_parcel_source.sql` registers exactly one national Regrid source row, not 3,100 county-specific adapters. It remains `agreement_required` and has `targeted_lookup.enabled=false` until a signed/approved commercial agreement, `REGRID_API_TOKEN`, and a reviewed `source_metadata.targeted_lookup` configuration (`enabled=true`, `reviewed=true`, `automation_permitted=true`, HTTPS permission-evidence URL) are supplied. Prob8 resolves each candidate's county path from Regrid's national Verse metadata endpoint, which publishes county/state/path metadata without a parcel-record charge; no hand-maintained county path table is required. The API owner endpoint prefix-matches names, so Prob8 normalizes and exact-validates every returned owner before storing it. Results are audited and passed through the same assessor-to-probate evidence matcher as the existing adapters.
-
-This is a parcel-data integration, not a probate-case feed. It does not create or discover probate cases. It does not grant permission to harvest every owner in a county. Each lookup is candidate-driven and must remain within the signed API plan's permitted use, volume, retention and display terms. Regrid API results are billed by returned parcel records, so the 25-record cap is also a cost-control measure. Identical candidate lookups reuse stored results for 24 hours (our freshness choice), within the provider's maximum permitted 30-day cache window. The provider's 30-day limit is a maximum retention permission, not a freshness guarantee. No Regrid contract, token, source activation, or production lookup is assumed by this code.
-
 
 ## Licensed national probate file feeds
 
@@ -229,14 +217,3 @@ Prob8 now includes a generic CSV/JSONL importer for a licensed national or multi
 
 Potential national feed counterparties identified in public research include EIS Management (which describes a National Estate Database compiled from probate searches in 3,141 U.S. counties), DCM Services / Probate Finder (which advertises 10.2 million estate records across 3,400+ probate courts), and The Warren Group (which advertises bulk probate/pre-probate/divorce data delivery at county, state, or national level with weekly updates). These are vendor claims and procurement leads—not confirmed Prob8 data licenses, APIs, or rights to redistribute records. Obtain a sample schema, coverage/freshness specification, permitted commercial use, downstream display/redistribution rights, and recurring delivery agreement before enabling any source.
 
-
-### Parcel freshness and owner-mailing fields
-
-Regrid is an aggregator of county assessor data, not a live county recorder feed. Its API serves the latest dataset Regrid has processed, but county refresh dates differ. Prob8 now carries the county `last_refresh` / parcel `ll_last_refresh` date, the assessor's own `assessor_data_date` when supplied, and a calculated age/status into the stored assessor evidence. Status labels are `recent` (up to 180 days), `aging` (181–365 days), and `stale` (over 365 days); missing dates are `unknown`. These labels are operational thresholds, not a claim that the underlying source changes on that schedule. A stale parcel record must be verified against the county's current assessor/recorder record before being represented as current ownership.
-
-The API's documented token parameter is sent as `token` in the query string. The Verse metadata endpoint supplies county path, FIPS GEOID, last county refresh and assessor data date; it is not itself a parcel record and does not prove ownership.
-
-Prob8 preserves Regrid's assessor owner name and explicit owner mailing fields (including `mailadd`, mailing city/state/ZIP) in assessor evidence because they are relevant public parcel-record fields for property-owner outreach, subject to the signed provider agreement and applicable law. The privacy filter still removes DOB, SSN/tax IDs, phone, email and generic or probate-party mailing addresses. A court party mailing address is never treated as the property's situs address. The default probate-feed sanitizer remains restrictive; owner mailing fields are retained only by the Regrid assessor adapter.
-
-
-The freshness lineage columns have distinct meanings: `source_record_updated_at` is the date the underlying case/assessor record says it changed; `source_refreshed_at` is when the provider last refreshed or verified its source dataset; `last_seen_at` is when Prob8 last ingested/observed that record. These timestamps must never be substituted for one another.

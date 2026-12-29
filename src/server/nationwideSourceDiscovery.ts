@@ -434,12 +434,7 @@ export async function lookupProbateCandidateOnAssessor(sourceId:string,candidate
   const provider=result?.rows[0]?.provider;
   if(provider==='socrata') return lookupProbateCandidateOnSocrataAssessor(sourceId,candidateId);
   if(provider==='arcgis_hub') return lookupProbateCandidateOnArcgisAssessor(sourceId,candidateId);
-  const source=await queryPg('SELECT adapter_key FROM public.data_sources WHERE id=$1',[sourceId]);
-  if(provider==='other' && source?.rows[0]?.adapter_key==='regrid_api') {
-    const adapter=await import('./regridAssessorLookup.ts');
-    return adapter.lookupProbateCandidateOnRegridAssessor(sourceId,candidateId);
-  }
-  throw new Error('Targeted assessor lookup supports reviewed Socrata, ArcGIS Feature Service, and licensed Regrid sources.');
+  throw new Error('Targeted assessor lookup supports only reviewed public-data source adapters.');
 }
 
 /**
