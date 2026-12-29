@@ -23,7 +23,7 @@ test('TOTP MFA enrollment and challenge verification succeed on valid 6-digit to
   assert.equal(sec.verifyMfaChallenge('investor@prob8.app', validToken), true);
 });
 
-test('Rotating HMAC session tokens issue, verify, rotate cleanly, and revoke active sessions', () => {
+test('Rotating HMAC session tokens issue, verify, rotate cleanly, and revoke active sessions', async () => {
   const sec = new SecurityAndAuditEngine('test-secret-key-123');
 
   const issued = await sec.issueSessionToken({

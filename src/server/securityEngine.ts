@@ -8,6 +8,11 @@ import { consumeRecoveryCode, generateRecoveryCodes, renderTotpQrSvg } from './p
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const UUID_REGEX = /^[0-9a-f-]{36}$/i;
 
+function timingSafeHexEqual(left: string, right: string): boolean {
+  if (!/^[a-f0-9]{64}$/i.test(left) || !/^[a-f0-9]{64}$/i.test(right)) return false;
+  return crypto.timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
+}
+
 export interface ActiveSessionRecord {
   sessionId: string;
   userId: string;
@@ -382,7 +387,7 @@ export class SecurityAndAuditEngine {
     }
 
     const mem = this.state.sessions.find((s) => s.sessionId === sessionId);
-    if (!mem || mem.revoked || !mem.refreshTokenHash || mem.refreshTokenHash !== suppliedHash) return null;
+    if (!mem || mem.revoked || !mem.refreshTokenHash || !timingSafeHexEqual(mem.refreshTokenHash, suppliedHash)) return null;
     mem.revoked = true;
     this.revokedSessionIds.add(mem.sessionId);
     return this.issueSessionToken({

@@ -184,9 +184,9 @@ export function sanitizePublicRecord(
   const safe: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) {
     if (PRIVATE_CONTACT_FIELD.test(key)) continue;
-    const preserveOwnerMailing = options.preserveAssessorOwnerMailing === true &&
-      ASSESSOR_OWNER_MAILING_FIELDS.has(key.toLowerCase());
-    if (PRIVATE_MAILING_FIELD.test(key) && !preserveOwnerMailing) continue;
+    const isAssessorOwnerMailingField = ASSESSOR_OWNER_MAILING_FIELDS.has(key.toLowerCase());
+    const preserveOwnerMailing = options.preserveAssessorOwnerMailing === true && isAssessorOwnerMailingField;
+    if ((PRIVATE_MAILING_FIELD.test(key) || isAssessorOwnerMailingField) && !preserveOwnerMailing) continue;
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       safe[key] = sanitizePublicRecord(value as Record<string, unknown>, options);
     } else if (Array.isArray(value)) {
