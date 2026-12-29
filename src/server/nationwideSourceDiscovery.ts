@@ -342,6 +342,90 @@ export function buildSocrataOwnerLookupUrl(apiUrl:string, ownerField:string, own
   return url.toString();
 }
 
+export function buildArcgisOwnerLookupUrl(apiUrl:string, layerId:number, ownerField:string, ownerName:string, countyField?:string, countyName?:string, limit=25):string {
+  const validField=(value:string)=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
+  if(!Number.isInteger(layerId) || layerId<0 || !validField(ownerField) || (countyField && !validField(countyField))) throw new Error('Targeted lookup field mapping is invalid.');
+  const base=new URL(apiUrl);
+  if(base.protocol!=='https:' || !/FeatureServer\/?$/i.test(base.pathname)) throw new Error('ArcGIS targeted lookup requires a FeatureServer service URL.');
+  const escape=(value:string)=>value.replace(/'/g,"''");
+  const clauses=[`${ownerField} = '${escape(ownerName)}'`];
+  if(countyField && countyName) clauses.push(`${countyField} = '${escape(countyName)}'`);
+  const url=new URL(`${base.toString().replace(/\\/$/,'')}/${layerId}/query`);
+  url.searchParams.set('where',clauses.join(' AND '));
+  url.searchParams.set('outFields','*');
+  url.searchParams.set('returnGeometry','false');
+  url.searchParams.set('f','json');
+  url.searchParams.set('resultRecordCount',String(Math.min(25,Math.max(1,Math.trunc(limit)))));
+  url.searchParams.set('orderByFields','OBJECTID DESC');
+  return url.toString();
+}
+
+/** Exact, audited one-candidate ArcGIS Feature Service lookup. */
+export async function lookupProbateCandidateOnArcgisAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const sourceResult=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!sourceResult) throw new Error('Database query did not return a source row.');
+  const source=sourceResult.rows[0];
+  if(!source || source.provider!=='arcgis_hub' || source.source_kind!=='assessor_parcel') throw new Error('Targeted lookup requires a registered ArcGIS assessor source.');
+  if(!['approved_open_license','approved_contract'].includes(String(source.authorization_status))) throw new Error('Targeted lookup source is not approved for automated access.');
+  const metadata=source.source_metadata?.targeted_lookup;
+  if(!metadata || metadata.enabled!==true || metadata.reviewed!==true || metadata.automation_permitted!==true || !String(metadata.permission_evidence||'').startsWith('https://')) throw new Error('Targeted lookup requires a reviewed field mapping, explicit automation permission, and official permission evidence.');
+  const ownerField=String(metadata.owner_field||'');
+  const countyField=metadata.county_field ? String(metadata.county_field) : '';
+  const layerId=Number(metadata.layer_id);
+  if(!Number.isInteger(layerId) || layerId<0 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ownerField) || (countyField && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(countyField))) throw new Error('Targeted lookup field mapping is invalid.');
+  const candidateResult=await queryPg('SELECT * FROM public.probate_property_candidates WHERE candidate_id=$1 AND state_code=$2 AND lower(county_name)=lower($3)',[candidateId,source.jurisdiction_state,source.jurisdiction_county]);
+  if(!candidateResult) throw new Error('Database query did not return candidate state.');
+  const candidate=candidateResult.rows[0];
+  if(!candidate || !candidate.decedent_name || !isActiveProbateStatus(String(candidate.case_status||''))) throw new Error('Targeted lookup requires an active probate candidate with a decedent name in the same county.');
+  const queryHash=digest({sourceId,candidateId,ownerName:normalizeOwnerNameForMatch(String(candidate.decedent_name)),layerId});
+  const audit=await queryPg(`INSERT INTO public.source_targeted_lookup_runs(source_id,candidate_id,query_sha256,status)
+    VALUES($1,$2,$3,'running') RETURNING id`,[sourceId,candidateId,queryHash]);
+  if(!audit) throw new Error('Could not create targeted lookup audit record.');
+  const runId=audit.rows[0].id;
+  let received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    const interval=Math.min(60000,Math.max(5000,Number(metadata.internal_min_interval_ms)||10000));
+    await wait(interval);
+    const url=buildArcgisOwnerLookupUrl(String(source.api_url),layerId,ownerField,String(candidate.decedent_name),countyField,String(source.jurisdiction_county||''),Number(metadata.max_results)||25);
+    const payload=await getJson(url);
+    if(!Array.isArray(payload.features)) throw new Error('ArcGIS targeted lookup returned a response without a feature array.');
+    const rows=payload.features.map((feature:any)=>feature?.attributes).filter((row:any)=>row && typeof row==='object');
+    received=payload.features.length;
+    const ownerIndex=await loadActiveProbateOwnerIndex(source);
+    for(let i=0;i<rows.length;i++){
+      const safeRow=sanitizePublicRecord(rows[i] as Record<string,unknown>);
+      if(normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow))!==normalizeOwnerNameForMatch(String(candidate.decedent_name))){rejected++;continue;}
+      const objectId=fieldValue(safeRow,/^(?:objectid|fid|parcel_id|apn|folio)$/i);
+      if(!objectId){rejected++;continue;}
+      const externalId=`layer-${layerId}:${objectId}`;
+      const hash=digest(safeRow);
+      const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+      if(!prior) throw new Error('Database query did not return observation state.');
+      await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+        ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+        [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
+      if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+      await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
+    }
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='completed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected]);
+    return {pages:1,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='failed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6,error_message=$7 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected,message]);
+    throw error;
+  }
+}
+
+export async function lookupProbateCandidateOnAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
+  const result=await queryPg('SELECT provider FROM public.data_sources WHERE id=$1',[sourceId]);
+  const provider=result?.rows[0]?.provider;
+  if(provider==='socrata') return lookupProbateCandidateOnSocrataAssessor(sourceId,candidateId);
+  if(provider==='arcgis_hub') return lookupProbateCandidateOnArcgisAssessor(sourceId,candidateId);
+  throw new Error('Targeted assessor lookup supports only reviewed Socrata and ArcGIS Feature Service sources.');
+}
+
 /**
  * Searches an assessor dataset for one active probate candidate at a time.
  * It deliberately does not enumerate the assessor dataset or infer access rights:
