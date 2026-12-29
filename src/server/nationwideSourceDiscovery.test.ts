@@ -33,8 +33,8 @@ describe('nationwide source discovery primitives',()=>{
   });
 
   it('removes private party contact fields from every persisted Broward payload',()=>{
-    const safe=sanitizeBrowardRecord({Case_Number:'PR-123',Party_First_Name:'Jane',Party_Date_Of_Birth:'1940-01-01',Party_Address:'10 Main St',Party_Email:'jane@example.com',nested:{SSN:'123-45-6789',Phone:'555-0100',status:'open'},items:[{Attorney_Address:'1 Legal Way',role:'attorney'}]});
-    assert.deepEqual(safe,{Case_Number:'PR-123',Party_First_Name:'Jane',nested:{status:'open'},items:[{role:'attorney'}]});
+    const safe=sanitizeBrowardRecord({Case_Number:'PR-123',Party_First_Name:'Jane',Party_Date_Of_Birth:'1940-01-01',Party_Address:'personal mailing address',Party_Email:'jane@example.com',Property_Address:'10 Main St',Situs_Address:'10 Main St',nested:{SSN:'123-45-6789',Phone:'555-0100',status:'open'},items:[{Attorney_Address:'1 Legal Way',role:'attorney'}]});
+    assert.deepEqual(safe,{Case_Number:'PR-123',Party_First_Name:'Jane',Property_Address:'10 Main St',Situs_Address:'10 Main St',nested:{status:'open'},items:[{role:'attorney'}]});
   });
 
   it('uses a timestamp delta with a bounded overlap for recurring Socrata runs',()=>{
