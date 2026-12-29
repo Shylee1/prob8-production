@@ -61,7 +61,7 @@ export function buildBrowardSearchUrl(
 
 export function buildBrowardCaseDetailUrl(uri: string, authKey: string): string {
   const path = uri.startsWith('/') ? uri : `/${uri}`;
-  if (!/^\/case\/[A-Za-z0-9-]+\/(?:case|events_and_documents|hearings)$/i.test(path)) {
+  if (!/^\/case\/[A-Za-z0-9-]+\/(?:case|events|events_and_documents|hearings)$/i.test(path)) {
     throw new Error('Broward case-detail URI is outside the documented case resources.');
   }
   const url = new URL(`${API_ROOT}${path}.json`);
