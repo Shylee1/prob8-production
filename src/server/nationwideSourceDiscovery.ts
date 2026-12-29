@@ -321,15 +321,33 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
   if(!run) throw new Error('Could not create source ingestion run.');
   const runId=run.rows[0].id;
   let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  let resumeLayerIndex=0;
+  let resumeOffset=0;
+  if(mode==='initial' && source.last_cursor){
+    try{
+      const checkpoint=JSON.parse(String(source.last_cursor));
+      if(Number.isInteger(checkpoint.layerIndex)&&Number.isInteger(checkpoint.offset)){
+        resumeLayerIndex=Math.max(0,checkpoint.layerIndex);
+        resumeOffset=Math.max(0,checkpoint.offset);
+      }else if(/^\\d+$/.test(String(source.last_cursor))){
+        // Backward compatibility with earlier single-layer numeric checkpoints.
+        resumeOffset=Math.max(0,Number(source.last_cursor));
+      }
+    }catch{
+      if(/^\\d+$/.test(String(source.last_cursor))) resumeOffset=Math.max(0,Number(source.last_cursor));
+      else throw new Error('ArcGIS initial-ingestion checkpoint is invalid; refusing to restart at an unknown position.');
+    }
+  }
   try{
-    for(const layer of layers){
+    for(let layerIndex=resumeLayerIndex;layerIndex<layers.length;layerIndex++){
+      const layer=layers[layerIndex];
       const layerBase=String(source.api_url).replace(/\/$/,'')+'/'+Number(layer.id);
       const idsUrl=new URL(`${layerBase}/query`);
       idsUrl.searchParams.set('where','1=1');idsUrl.searchParams.set('returnIdsOnly','true');idsUrl.searchParams.set('f','json');
       const idResult=await getJson(idsUrl.toString());
       const objectIds=Array.isArray(idResult.objectIds)?idResult.objectIds:[];
-      const resumeOffset=mode==='initial'?Math.max(0,Number(source.last_cursor||0)):0;
-      for(let offset=resumeOffset;offset<objectIds.length;offset+=PAGE_SIZE){
+      const firstOffset=mode==='initial' && layerIndex===resumeLayerIndex ? resumeOffset : 0;
+      for(let offset=firstOffset;offset<objectIds.length;offset+=PAGE_SIZE){
         const batch=objectIds.slice(offset,offset+PAGE_SIZE);
         const pageUrl=new URL(`${layerBase}/query`);
         pageUrl.searchParams.set('objectIds',batch.join(','));pageUrl.searchParams.set('outFields','*');
@@ -354,9 +372,10 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
           await persistProbateEvent(source,payload.attributes,`${layer.id}:${externalId}`);
           await persistAssessorMatch(source,payload.attributes,`${layer.id}:${externalId}`);
         }
-        await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,String(offset+batch.length)]);
+        await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,JSON.stringify({layerIndex,offset:offset+batch.length})]);
         await wait(2000);
       }
+      if(mode==='initial') await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,JSON.stringify({layerIndex:layerIndex+1,offset:0})]);
     }
     await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
     await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
