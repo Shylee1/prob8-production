@@ -23,7 +23,7 @@ A source is not automatically collected just because it is publicly viewable. It
 Prob8 supports a separate **one probate candidate → one exact assessor owner query** workflow for reviewed Socrata assessor sources. This is distinct from the paginated full-dataset collectors:
 
 - The caller supplies one existing active probate candidate. The worker never enumerates the assessor dataset or constructs a county-wide owner-name list.
-- A source must already be approved for automated access and have a reviewed `source_metadata.targeted_lookup` mapping with `enabled=true`, `reviewed=true`, and an exact owner field. County field filtering is applied when configured.
+- A source must already be approved by an open commercial-use license or signed agreement and have a reviewed `source_metadata.targeted_lookup` mapping with `enabled=true`, `reviewed=true`, `automation_permitted=true`, an official HTTPS `permission_evidence` URL, and an exact owner field. County field filtering is applied when configured.
 - Each lookup is exact-match only, capped at 25 returned rows, and internally paced (minimum 5 seconds; default 10 seconds). Results are checked again against the normalized decedent name before persistence.
 - Every attempt is audited in `source_targeted_lookup_runs`. The audit stores a hash of the query identity, not the raw decedent name. Normal source-observation hashing and assessor-to-probate evidence matching are reused.
 - No source is automatically enabled by this code. A public web form, searchable portal, or open API does not by itself establish permission for repeated automated lookups.
