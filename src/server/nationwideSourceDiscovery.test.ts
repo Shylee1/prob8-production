@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, normalizeOwnerNameForMatch, normalizeCountyNameForMatch, buildProbateOwnerMatchKey, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
+import { buildSocrataPageUrl, buildSocrataOwnerLookupUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, normalizeOwnerNameForMatch, normalizeCountyNameForMatch, buildProbateOwnerMatchKey, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
 import { buildBrowardDateWindows, buildBrowardSearchUrl, buildBrowardCaseDetailUrl, sanitizeBrowardRecord, isActiveBrowardCaseStatus } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
@@ -96,6 +96,12 @@ describe('nationwide source discovery primitives',()=>{
     assert.deepEqual(safe,{Case_Number:'PR-123',Party_First_Name:'Jane',Property_Address:'10 Main St',Situs_Address:'10 Main St',nested:{status:'open'},items:[{role:'attorney'}]});
   });
 
+  it('builds exact owner-and-county Socrata lookups with a hard result cap',()=>{
+    const url=new URL(buildSocrataOwnerLookupUrl('https://data.example.gov/resource/abcd-1234.json','owner_name',"O'NEIL, JANE",'county_name','Muskogee County',100));
+    assert.equal(url.searchParams.get('$where'),"owner_name = 'O\\'NEIL, JANE' AND county_name = 'Muskogee County'");
+    assert.equal(url.searchParams.get('$limit'),'25');
+    assert.throws(()=>buildSocrataOwnerLookupUrl('https://data.example.gov/resource/abcd-1234.json','owner_name;drop_table',"Jane"),/field mapping is invalid/);
+  });
   it('uses a timestamp delta with a bounded overlap for recurring Socrata runs',()=>{
     const url=new URL(buildSocrataPageUrl('https://data.example.gov/resource/abcd-1234.json',0,'incremental','2026-12-28T12:00:00.000Z'));
     assert.equal(url.searchParams.get('$limit'),'500');
