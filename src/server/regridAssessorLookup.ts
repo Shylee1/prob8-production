@@ -1,0 +1,231 @@
+import { createHash } from 'node:crypto';
+import { isPostgresConfigured, queryPg } from './postgresPool.ts';
+import {
+  extractParcelIdentifier,
+  extractParcelOwnerName,
+  isActiveProbateStatus,
+  loadActiveProbateOwnerIndex,
+  normalizeOwnerNameForMatch,
+  persistAssessorMatch,
+  sanitizePublicRecord,
+  type CollectionResult,
+} from './nationwideSourceDiscovery.ts';
+
+const API_HOST = 'app.regrid.com';
+const API_URL = 'https://app.regrid.com/api/v2/parcels/owner';
+const USER_AGENT = 'Prob8 Public Records Research/1.0 (+https://prob8.app/data-methodology)';
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+export function formatRegridOwnerQuery(value: string): string {
+  const clean = value.trim()
+    .replace(/^(?:IN RE\s+)?ESTATE OF[:\s]*/i, '')
+    .replace(/\b(?:ESTATE|DECEASED)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (clean.includes(',')) return clean;
+  const parts = clean.split(' ').filter(Boolean);
+  if (parts.length < 2) throw new Error('Regrid owner lookup requires a first and last name.');
+  return parts.length === 2
+    ? parts[1] + ', ' + parts[0]
+    : parts[parts.length - 1] + ', ' + parts.slice(0, -1).join(' ');
+}
+
+export function buildRegridOwnerLookupUrl(
+  apiUrl: string,
+  ownerName: string,
+  countyPath: string,
+  limit = 25
+): string {
+  if (!/^\/us\/[a-z]{2}\/[a-z0-9-]+$/i.test(countyPath)) {
+    throw new Error('Regrid county path must identify one US state and county.');
+  }
+  const url = new URL(apiUrl);
+  if (url.protocol !== 'https:' || url.hostname !== API_HOST || url.pathname !== '/api/v2/parcels/owner') {
+    throw new Error('Regrid lookup requires the documented parcel owner endpoint.');
+  }
+  if (ownerName.trim().length < 4) throw new Error('Regrid owner lookup requires at least four characters.');
+  url.searchParams.set('owner', ownerName);
+  url.searchParams.set('path', countyPath);
+  url.searchParams.set('limit', String(Math.min(25, Math.max(1, Math.trunc(limit)))));
+  url.searchParams.set('return_geometry', 'false');
+  return url.toString();
+}
+
+async function fetchRegridOwnerRecords(url: string, token: string): Promise<any> {
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' || parsed.hostname !== API_HOST || parsed.pathname !== '/api/v2/parcels/owner') {
+    throw new Error('Blocked invalid Regrid API URL.');
+  }
+  const response = await fetch(url, {
+    headers: {
+      Accept: 'application/geo+json, application/json',
+      'User-Agent': USER_AGENT,
+      'x-regrid-token': token,
+    },
+    signal: AbortSignal.timeout(25_000),
+    redirect: 'error',
+  });
+  if ([401, 403, 429, 503].includes(response.status)) {
+    throw new Error('SOURCE_PAUSE:' + response.status + ':' + (response.headers.get('retry-after') || '') + ':Regrid API');
+  }
+  if (!response.ok) throw new Error('Regrid API returned HTTP ' + response.status);
+  const payload = await response.json();
+  if (payload?.error) throw new Error('Regrid API error: ' + String(payload.error.message || payload.error));
+  return payload;
+}
+
+/**
+ * Uses Regrid's licensed national parcel API for one selected active probate candidate.
+ * The API prefix-searches owner names; Prob8 rejects every result that is not an exact
+ * normalized owner match. The source must have a reviewed county path and explicit
+ * commercial API permission before this worker can run.
+ */
+export async function lookupProbateCandidateOnRegridAssessor(
+  sourceId: string,
+  candidateId: string
+): Promise<CollectionResult> {
+  if (!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const token = process.env.REGRID_API_TOKEN?.trim();
+  if (!token) throw new Error('REGRID_API_TOKEN is required for the Regrid parcel API.');
+
+  const sourceResult = await queryPg('SELECT * FROM public.data_sources WHERE id=$1', [sourceId]);
+  if (!sourceResult) throw new Error('Database query did not return a source row.');
+  const source: any = sourceResult.rows[0];
+  if (!source || source.provider !== 'other' || source.adapter_key !== 'regrid_api' || source.source_kind !== 'assessor_parcel') {
+    throw new Error('Targeted lookup requires a registered Regrid assessor source.');
+  }
+  if (source.authorization_status !== 'approved_contract') {
+    throw new Error('Regrid API access requires an approved commercial agreement.');
+  }
+  const metadata = source.source_metadata?.targeted_lookup;
+  if (
+    !metadata ||
+    metadata.enabled !== true ||
+    metadata.reviewed !== true ||
+    metadata.automation_permitted !== true ||
+    !String(metadata.permission_evidence || '').startsWith('https://')
+  ) {
+    throw new Error('Regrid lookup requires reviewed API permission evidence and an enabled county mapping.');
+  }
+
+  const countyPath = String(metadata.county_path || '');
+  if (!/^\/us\/[a-z]{2}\/[a-z0-9-]+$/i.test(countyPath)) {
+    throw new Error('Regrid source is missing its reviewed state/county path.');
+  }
+  if (countyPath.split('/')[2].toUpperCase() !== String(source.jurisdiction_state || '').toUpperCase()) {
+    throw new Error('Regrid county path does not match the registered source state.');
+  }
+
+  const candidateResult = await queryPg(
+    "SELECT * FROM public.probate_property_candidates WHERE candidate_id=$1 AND state_code=$2 " +
+    "AND lower(regexp_replace(county_name,'[[:space:]]+county$','','i'))=" +
+    "lower(regexp_replace($3,'[[:space:]]+county$','','i'))",
+    [candidateId, source.jurisdiction_state, source.jurisdiction_county]
+  );
+  if (!candidateResult) throw new Error('Database query did not return candidate state.');
+  const candidate: any = candidateResult.rows[0];
+  if (!candidate || !candidate.decedent_name || !isActiveProbateStatus(String(candidate.case_status || ''))) {
+    throw new Error('Regrid lookup requires an active probate candidate with a decedent name in the same county.');
+  }
+
+  const ownerQuery = formatRegridOwnerQuery(String(candidate.decedent_name));
+  const queryHash = digest({
+    sourceId,
+    candidateId,
+    ownerName: normalizeOwnerNameForMatch(String(candidate.decedent_name)),
+    countyPath,
+  });
+  const audit = await queryPg(
+    "INSERT INTO public.source_targeted_lookup_runs(source_id,candidate_id,query_sha256,status) " +
+    "VALUES($1,$2,$3,'running') RETURNING id",
+    [sourceId, candidateId, queryHash]
+  );
+  if (!audit) throw new Error('Could not create targeted lookup audit record.');
+  const runId = audit.rows[0].id;
+
+  let received = 0;
+  let inserted = 0;
+  let updated = 0;
+  let unchanged = 0;
+  let rejected = 0;
+  try {
+    const interval = Math.min(60_000, Math.max(5_000, Number(metadata.internal_min_interval_ms) || 10_000));
+    await wait(interval);
+    const url = buildRegridOwnerLookupUrl(
+      String(source.api_url || API_URL),
+      ownerQuery,
+      countyPath,
+      Number(metadata.max_results) || 25
+    );
+    const payload = await fetchRegridOwnerRecords(url, token);
+    if (!Array.isArray(payload.features)) throw new Error('Regrid owner lookup returned no GeoJSON feature array.');
+    received = payload.features.length;
+
+    const ownerIndex = await loadActiveProbateOwnerIndex(source);
+    for (const feature of payload.features) {
+      const properties = feature?.properties;
+      if (!properties || typeof properties !== 'object') {
+        rejected++;
+        continue;
+      }
+      const safeRow = sanitizePublicRecord(properties as Record<string, unknown>);
+      if (normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow)) !== normalizeOwnerNameForMatch(String(candidate.decedent_name))) {
+        rejected++;
+        continue;
+      }
+      const externalId = String(
+        extractParcelIdentifier(safeRow) ||
+        safeRow.ll_uuid ||
+        safeRow.regrid_id ||
+        feature.id ||
+        ''
+      );
+      if (!externalId) {
+        rejected++;
+        continue;
+      }
+
+      const hash = digest(safeRow);
+      const prior = await queryPg(
+        'SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',
+        [sourceId, externalId]
+      );
+      if (!prior) throw new Error('Database query did not return observation state.');
+      await queryPg(
+        "INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256) " +
+        "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7) " +
+        "ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload," +
+        "payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true",
+        [
+          sourceId,
+          externalId,
+          source.source_kind,
+          source.jurisdiction_state,
+          source.jurisdiction_county,
+          JSON.stringify(safeRow),
+          hash,
+        ]
+      );
+      if (prior.rowCount === 0) inserted++;
+      else if (prior.rows[0].payload_sha256 === hash) unchanged++;
+      else updated++;
+      await persistAssessorMatch(source, safeRow, externalId, ownerIndex);
+    }
+
+    await queryPg(
+      "UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='completed'," +
+      "records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6 WHERE id=$1",
+      [runId, received, inserted, updated, unchanged, rejected]
+    );
+    return { pages: 1, received, inserted, updated, unchanged, rejected };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await queryPg(
+      "UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='failed'," +
+      "records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6,error_message=$7 WHERE id=$1",
+      [runId, received, inserted, updated, unchanged, rejected, message]
+    );
+    throw error;
+  }
+}
