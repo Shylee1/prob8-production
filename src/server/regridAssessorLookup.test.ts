@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRegridOwnerLookupUrl, formatRegridOwnerQuery } from './regridAssessorLookup.ts';
+import { buildRegridOwnerLookupUrl, formatRegridOwnerQuery, normalizeRegridParcelFeature } from './regridAssessorLookup.ts';
 
 describe('Regrid nationwide assessor lookup', () => {
   it('formats owner searches in Regrid Last, First format', () => {
@@ -32,6 +32,35 @@ describe('Regrid nationwide assessor lookup', () => {
     assert.throws(() => buildRegridOwnerLookupUrl(
       'https://app.regrid.com/api/v2/parcels/query', 'Smith, John', '/us/ok/muskogee'
     ), /documented parcel owner endpoint/);
+  });
+
+
+  it('normalizes Regrid nested parcel fields and removes owner mailing information', () => {
+    const safe = normalizeRegridParcelFeature({
+      id: 42,
+      properties: {
+        ll_uuid: 'parcel-uuid-1',
+        fields: {
+          owner: 'SMITH, JOHN',
+          parcelnumb: '0012345',
+          address: '100 Main St',
+          mailadd: 'PO Box 900',
+          mail_city: 'Tulsa',
+          mail_state2: 'OK',
+          mail_zip: '74101',
+          county: 'Muskogee',
+          state2: 'OK',
+        },
+      },
+    });
+    assert.equal(safe?.owner, 'SMITH, JOHN');
+    assert.equal(safe?.parcel_id, '0012345');
+    assert.equal(safe?.property_address, '100 Main St');
+    assert.equal(safe?.ll_uuid, 'parcel-uuid-1');
+    assert.equal(safe?.mailadd, undefined);
+    assert.equal(safe?.mail_city, undefined);
+    assert.equal(safe?.mail_state2, undefined);
+    assert.equal(safe?.mail_zip, undefined);
   });
 
   it('requires a usable owner name', () => {
