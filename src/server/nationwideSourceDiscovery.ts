@@ -251,7 +251,7 @@ export function isActiveProbateStatus(status: string): boolean {
   return /open|active|pending|filed|undisposed|in progress|awaiting|probate/.test(value);
 }
 
-async function persistProbateEvent(source:any, record:any, externalId:string):Promise<void>{
+export async function persistProbateEvent(source:any, record:any, externalId:string):Promise<void>{
   if(!['probate_docket','estate_notice'].includes(String(source.source_kind))) return;
   const state=String(fieldValue(record,/^(state|state_code|state_abbr)$/)||source.jurisdiction_state||'').toUpperCase();
   const county=fieldValue(record,/^(county|county_name|court_county|jurisdiction_county)$/)||String(source.jurisdiction_county||'');
