@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, normalizeOwnerNameForMatch, buildProbateOwnerMatchKey, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
+import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, normalizeOwnerNameForMatch, normalizeCountyNameForMatch, buildProbateOwnerMatchKey, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
 import { buildBrowardDateWindows, buildBrowardSearchUrl, buildBrowardCaseDetailUrl, sanitizeBrowardRecord, isActiveBrowardCaseStatus } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
@@ -16,6 +16,8 @@ describe('nationwide source discovery primitives',()=>{
     assert.equal(normalizeOwnerNameForMatch('John Raymond Smith'),'JOHNRAYMONDSMITH');
     assert.equal(normalizeOwnerNameForMatch('Estate of John Smith'),'JOHNSMITH');
     assert.equal(buildProbateOwnerMatchKey('fl','Broward','Smith, John Raymond'),'FL|broward|JOHNRAYMONDSMITH');
+    assert.equal(normalizeCountyNameForMatch('Broward County'),'broward');
+    assert.equal(buildProbateOwnerMatchKey('FL','Broward County','John Smith'),buildProbateOwnerMatchKey('FL','Broward','John Smith'));
     assert.equal(isActiveProbateStatus('Open'),true);
     assert.equal(isActiveProbateStatus('Petition Filed'),true);
     assert.equal(isActiveProbateStatus('Pending'),true);
