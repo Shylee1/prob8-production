@@ -18,6 +18,18 @@ The source registry is populated by version-controlled migrations, not a live we
 
 A source is not automatically collected just because it is publicly viewable. It is enabled only when its unattended retrieval method is documented and permitted. We do not invent provider limits. If no numeric rate limit is published, the registry records that fact and uses a conservative internal interval pending confirmation. HTTP 401/403/429/503, CAPTCHA or other access challenges pause the source; workers do not rotate IPs, spoof identities or bypass challenges.
 
+## Individual, case-driven property lookup
+
+Prob8 supports a separate **one probate candidate → one exact assessor owner query** workflow for reviewed Socrata assessor sources. This is distinct from the paginated full-dataset collectors:
+
+- The caller supplies one existing active probate candidate. The worker never enumerates the assessor dataset or constructs a county-wide owner-name list.
+- A source must already be approved for automated access and have a reviewed `source_metadata.targeted_lookup` mapping with `enabled=true`, `reviewed=true`, and an exact owner field. County field filtering is applied when configured.
+- Each lookup is exact-match only, capped at 25 returned rows, and internally paced (minimum 5 seconds; default 10 seconds). Results are checked again against the normalized decedent name before persistence.
+- Every attempt is audited in `source_targeted_lookup_runs`. The audit stores a hash of the query identity, not the raw decedent name. Normal source-observation hashing and assessor-to-probate evidence matching are reused.
+- No source is automatically enabled by this code. A public web form, searchable portal, or open API does not by itself establish permission for repeated automated lookups.
+
+**Important:** individually formed requests can still constitute systematic/bulk collection when a worker loops through enough candidates to cover a county or a substantial share of a source. The source's contract, terms, published policy, and applicable law govern the activity—not merely whether each HTTP request contains one name. Targeted lookup is for individually selected candidates within the source's permitted scope; it is not a workaround for a bulk prohibition.
+
 ## Researched sources currently registered
 
 ### Oklahoma
