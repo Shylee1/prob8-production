@@ -319,7 +319,7 @@ async function persistBrowardCaseDetails(
 
 export async function runBrowardProbateCollector(
   mode: 'initial' | 'incremental'
-): Promise<{ windows: number; pages: number; records: number; inserted: number }> {
+): Promise<{ windows: number; pages: number; records: number; inserted: number; detailedCases: number; detailEvents: number }> {
   const apiKey = process.env.BROWARD_PROBATE_API_KEY?.trim();
   if (process.env.BROWARD_PROBATE_API_AUTHORIZED !== 'true' || !apiKey) {
     throw new Error('Broward ingestion requires a signed commercial-data agreement, BROWARD_PROBATE_API_AUTHORIZED=true, and BROWARD_PROBATE_API_KEY.');
