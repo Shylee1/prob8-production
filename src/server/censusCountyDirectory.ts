@@ -66,7 +66,6 @@ export function parseCensusCountyGazetteer(
   if (!state) throw new Error('Census county Gazetteer state code is not supported.');
 
   const result: CensusCountyRecord[] = [];
-  const fileHash = createHash('sha256').update(text).digest('hex');
   for (const line of lines.slice(1)) {
     const fields = line.split('|');
     const stateCode = (fields[column('USPS')] || '').trim().toUpperCase();
@@ -99,7 +98,7 @@ export function parseCensusCountyGazetteer(
       landAreaSqMi: numericField(fields[column('ALAND_SQMI')], 'land area'),
       waterAreaSqMi: numericField(fields[column('AWATER_SQMI')], 'water area'),
       sourceUrl,
-      sourceSha256: fileHash,
+      sourceSha256: createHash('sha256').update([CENSUS_GAZETTEER_YEAR, ...fields].join('|')).digest('hex'),
     });
   }
   return result;
@@ -165,13 +164,37 @@ export async function upsertCensusCountyDirectory(
     const batch = records.slice(start, start + batchSize);
     const values: unknown[] = [];
     const tuples = batch.map((record, index) => {
-      const base = index * 12;
+      const base = index * 13;
       values.push(
         record.geoid, record.stateFips, record.countyFips, record.stateCode, record.stateName,
         record.countyName, record.sourceYear, record.latitude, record.longitude,
-        record.landAreaSqMi, record.waterAreaSqMi, record.sourceSha256
+        record.landAreaSqMi, record.waterAreaSqMi, record.sourceUrl, record.sourceSha256
       );
-      return '(' + Array.from({ length: 12 }, (_, offset) => '$' + (base + offset + 1)).join(',') + ')';
+      return '(' + Array.from({ length: 13 }, (_, offset) => '.join(',') + ')';
+    });
+    const result = await queryPg(
+      'INSERT INTO public.us_county_directory ' +
+      '(geoid,state_fips,county_fips,state_code,state_name,county_name,source_year,latitude,longitude,land_area_sq_mi,water_area_sq_mi,source_url,source_sha256) VALUES ' +
+      tuples.join(',') +
+      ' ON CONFLICT (geoid) DO UPDATE SET state_fips=EXCLUDED.state_fips,county_fips=EXCLUDED.county_fips,' +
+      'state_code=EXCLUDED.state_code,state_name=EXCLUDED.state_name,county_name=EXCLUDED.county_name,' +
+      'source_year=EXCLUDED.source_year,latitude=EXCLUDED.latitude,longitude=EXCLUDED.longitude,' +
+      'land_area_sq_mi=EXCLUDED.land_area_sq_mi,water_area_sq_mi=EXCLUDED.water_area_sq_mi,' +
+      'source_sha256=EXCLUDED.source_sha256,refreshed_at=now() ' +
+      'WHERE public.us_county_directory.source_sha256 IS DISTINCT FROM EXCLUDED.source_sha256 ' +
+      'RETURNING (xmax=0) AS inserted',
+      values
+    );
+    if (!result) throw new Error('Database did not confirm Census county directory persistence.');
+    for (const row of result.rows || []) {
+      changed += 1;
+      if (row.inserted === true) inserted += 1;
+      else updated += 1;
+    }
+  }
+  return { received: records.length, inserted, updated, unchanged: records.length - changed };
+}
+ + (base + offset + 1)).join(',') + ')';
     });
     const result = await queryPg(
       'INSERT INTO public.us_county_directory ' +

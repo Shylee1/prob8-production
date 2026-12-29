@@ -167,7 +167,7 @@ Prob8's county-only hydration path uses the official U.S. Census Bureau 2026 Nat
 - Official release directory: https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2026_Gazetteer/
 - Files follow the Census `2026_gaz_counties_{state FIPS}.txt` naming pattern.
 - Import validates the state FIPS prefix, five-character GEOID, required columns, coordinate bounds, uniqueness, and presence of all 51 state/DC jurisdictions before any database write.
-- Writes are batched and idempotent into `public.us_county_directory`; rows are updated only when the source-row SHA-256 changes.
+- Writes are batched and idempotent into `public.us_county_directory`; rows are updated only when the source-row SHA-256 changes; each row also retains its official source-file URL.
 - Run only after the `DATABASE_URL` secret is configured: `npm run hydrate:us -- --counties-only`.
 - The GitHub Actions workflow is manual and requires an explicit confirmation input. It does not run court searches or enable any courthouse adapter.
 - County-equivalent geography is a directory/index layer. It must never be counted as property inventory, probate cases, leads, or active listings.

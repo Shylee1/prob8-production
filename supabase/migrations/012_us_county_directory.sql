@@ -12,7 +12,24 @@ CREATE TABLE IF NOT EXISTS public.us_county_directory (
   longitude DOUBLE PRECISION NOT NULL CHECK (longitude BETWEEN -180 AND 180),
   land_area_sq_mi DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (land_area_sq_mi >= 0),
   water_area_sq_mi DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (water_area_sq_mi >= 0),
-  source_sha256 TEXT NOT NULL CHECK (source_sha256 ~ '^[a-f0-9]{64}$'),
+  source_url TEXT NOT NULL,
+  source_sha256 TEXT NOT NULL CHECK (source_sha256 ~ '^[a-f0-9]{64}
+  refreshed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (state_fips, county_fips)
+);
+
+CREATE INDEX IF NOT EXISTS idx_us_county_directory_state_county
+  ON public.us_county_directory (state_code, county_name);
+CREATE INDEX IF NOT EXISTS idx_us_county_directory_state_fips
+  ON public.us_county_directory (state_fips, county_fips);
+
+ALTER TABLE public.us_county_directory ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.us_county_directory FROM anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.us_county_directory TO service_role;
+
+COMMENT ON TABLE public.us_county_directory IS
+  'Census county-equivalent geography reference; not property inventory or probate case data.';
+),
   refreshed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (state_fips, county_fips)
 );
