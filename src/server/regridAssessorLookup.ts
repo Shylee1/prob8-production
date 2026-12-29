@@ -187,7 +187,10 @@ export async function lookupProbateCandidateOnRegridAssessor(
       Number(metadata.max_results) || 25
     );
     const payload = await fetchRegridOwnerRecords(url, token);
-    const features = Array.isArray(payload.features) ? payload.features : payload.parcels?.features;
+    const features = Array.isArray(payload.features) ? payload.features
+      : Array.isArray(payload.parcels?.features) ? payload.parcels.features
+      : Array.isArray(payload.parcels) ? payload.parcels
+      : Array.isArray(payload) ? payload : null;
     if (!Array.isArray(features)) throw new Error('Regrid owner lookup returned no parcel feature array.');
     received = features.length;
 
