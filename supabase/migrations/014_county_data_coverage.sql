@@ -42,7 +42,21 @@ FROM public.us_county_directory c
 LEFT JOIN public.data_sources s
   ON s.jurisdiction_state = c.state_code
  AND (
-      lower(trim(coalesce(s.jurisdiction_county,''))) = lower(c.county_name)
+      lower(regexp_replace(trim(coalesce(s.jurisdiction_county,'')), '\\s+county
+      OR (
+        coalesce(s.jurisdiction_county,'') = ''
+        AND (
+          s.source_metadata->>'statewide' = 'true'
+          OR lower(coalesce(s.source_coverage,'')) LIKE 'statewide%'
+          OR lower(coalesce(s.source_coverage,'')) LIKE 'nationwide%'
+        )
+      )
+ )
+GROUP BY c.geoid,c.state_code,c.state_name,c.county_fips,c.county_name,c.latitude,c.longitude;
+
+REVOKE ALL ON public.county_data_coverage FROM anon, authenticated;
+GRANT SELECT ON public.county_data_coverage TO service_role;
+, '', 'i')) = lower(c.county_name)
       OR (
         coalesce(s.jurisdiction_county,'') = ''
         AND (
