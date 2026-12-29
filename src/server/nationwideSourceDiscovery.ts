@@ -166,8 +166,11 @@ export async function discoverNationwideSources(): Promise<DiscoveryResult> {
   return {queries:queryCount,candidates:found.size,insertedOrUpdated,byKind};
 }
 
-const PRIVATE_CONTACT_FIELD = /(?:^|_)(?:date_of_birth|dob|ssn|social_security_number|email|phone|telephone|mobile|fax)(?:$|_)/i;
-const PRIVATE_MAILING_FIELD = /^(?:mailing_address|mailing_addr[0-9]*|mail_address|mail_addr[0-9]*|owner_address|owner_mail(?:ing)?_(?:address|addr[0-9]*)|own_addr[0-9]*|party_address|decedent_address|heir_address|executor_address|administrator_address|attorney_address|personal_representative_address)$/i;
+const PRIVATE_CONTACT_FIELD = /(?:^|_)(?:date_of_birth|birth_date|birthdate|dateofbirth|dob|ssn|social_security_number|tax_id|taxpayer_id|itin|email|phone|telephone|mobile|fax)(?:$|_)/i;
+// Only explicitly labeled situs/property fields survive. Generic and person/owner
+// address fields are discarded because court and assessor feeds often mix mailing
+// addresses into the same record as parcel attributes.
+const PRIVATE_MAILING_FIELD = /^(?:address|addr|address[0-9]*|addr[0-9]*|mailing_address|mailing_addr[0-9]*|mail_address|mail_addr[0-9]*|owner_address|owner_addr[0-9]*|owner_mail(?:ing)?_(?:address|addr[0-9]*)|own_addr[0-9]*|own_address|party_?(?:address|addr[0-9]*)|decedent_?(?:address|addr[0-9]*)|heir_?(?:address|addr[0-9]*)|executor_?(?:address|addr[0-9]*)|administrator_?(?:address|addr[0-9]*)|attorney_?(?:address|addr[0-9]*)|personal_representative_?(?:address|addr[0-9]*))$/i;
 
 export function sanitizePublicRecord(record: Record<string, unknown>): Record<string, unknown> {
   const safe: Record<string, unknown> = {};
