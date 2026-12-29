@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { buildSocrataPageUrl } from './nationwideSourceDiscovery.ts';
-import { buildBrowardDateWindows, buildBrowardSearchUrl } from './browardProbateCollector.ts';
+import { buildBrowardDateWindows, buildBrowardSearchUrl, sanitizeBrowardRecord } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
   it('splits Broward date queries into inclusive windows no longer than 31 days',()=>{
@@ -19,6 +19,11 @@ describe('nationwide source discovery primitives',()=>{
     assert.equal(url.searchParams.get('disposition_code'),'All');
     assert.equal(url.searchParams.get('page_number'),'2');
     assert.equal(url.searchParams.get('auth_key'),'test-key');
+  });
+
+  it('removes private party contact fields from every persisted Broward payload',()=>{
+    const safe=sanitizeBrowardRecord({Case_Number:'PR-123',Party_First_Name:'Jane',Party_Date_Of_Birth:'1940-01-01',Party_Address:'10 Main St',Party_Email:'jane@example.com',nested:{SSN:'123-45-6789',Phone:'555-0100',status:'open'},items:[{Attorney_Address:'1 Legal Way',role:'attorney'}]});
+    assert.deepEqual(safe,{Case_Number:'PR-123',Party_First_Name:'Jane',nested:{status:'open'},items:[{role:'attorney'}]});
   });
 
   it('uses a timestamp delta with a bounded overlap for recurring Socrata runs',()=>{
