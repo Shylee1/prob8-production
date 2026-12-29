@@ -18,6 +18,9 @@ describe('nationwide county coverage',()=>{
     assert.equal(result.assessorCovered,2);
     assert.equal(result.bothCovered,1);
     assert.equal(result.neitherCovered,1);
+    assert.equal(result.probateCoveragePct,50);
+    assert.equal(result.assessorCoveragePct,50);
+    assert.equal(result.bothCoveragePct,25);
     assert.equal(result.enabledProbateSources,2);
     assert.equal(result.enabledAssessorSources,2);
     assert.deepEqual(result.byState.map(s=>[s.stateCode,s.counties,s.probateCovered,s.assessorCovered,s.bothCovered]),[
