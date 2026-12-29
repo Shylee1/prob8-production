@@ -360,6 +360,692 @@ export function buildArcgisOwnerLookupUrl(apiUrl:string, layerId:number, ownerFi
   return url.toString();
 }
 
+
+/** Regrid's owner endpoint expects "Last, First" and prefix-matches; results are exact-validated before persistence. */
+export function formatRegridOwnerQuery(value:string):string {
+  const clean=value.trim().replace(/^(?:IN RE\\s+)?ESTATE OF[:\\s]*/i,'').replace(/\\b(?:ESTATE|DECEASED)\\b/gi,' ').replace(/\\s+/g,' ').trim();
+  if(clean.includes(',')) return clean;
+  const parts=clean.split(' ').filter(Boolean);
+  if(parts.length<2) throw new Error('Regrid owner lookup requires a first and last name.');
+  return parts.length===2 ? `${parts[1]}, ${parts[0]}` : `${parts[parts.length-1]}, ${parts.slice(0,-1).join(' ')}`;
+}
+export function buildRegridOwnerLookupUrl(apiUrl:string,ownerName:string,countyPath:string,limit=25):string {
+  if(!/^\\/us\\/[a-z]{2}\\/[a-z0-9-]+$/i.test(countyPath)) throw new Error('Regrid county path must identify one US state and county.');
+  const url=new URL(apiUrl);
+  if(url.protocol!=='https:' || url.hostname!=='app.regrid.com' || !url.pathname.endsWith('/parcels/owner')) throw new Error('Regrid lookup requires the documented parcel owner endpoint.');
+  if(ownerName.trim().length<4) throw new Error('Regrid owner lookup requires at least four characters.');
+  url.searchParams.set('owner',ownerName);
+  url.searchParams.set('path',countyPath);
+  url.searchParams.set('limit',String(Math.min(25,Math.max(1,Math.trunc(limit)))));
+  url.searchParams.set('return_geometry','false');
+  return url.toString();
+}
+async function getRegridJson(url:string,token:string):Promise<any>{
+  const safe=safeHttpUrl(url);
+  if(!safe || new URL(safe).hostname!=='app.regrid.com') throw new Error('Blocked invalid Regrid API URL.');
+  const response=await fetch(safe,{headers:{Accept:'application/geo+json, application/json','User-Agent':UA,'x-regrid-token':token},signal:AbortSignal.timeout(TIMEOUT),redirect:'error'});
+  if([401,403,429,503].includes(response.status)) throw new Error(`SOURCE_PAUSE:${response.status}:${response.headers.get('retry-after')||''}:Regrid API`);
+  if(!response.ok) throw new Error(`Regrid API returned HTTP ${response.status}`);
+  const payload=await response.json();
+  if(payload?.error) throw new Error(`Regrid API error: ${String(payload.error.message||payload.error)}`);
+  return payload;
+}
+
+/** One candidate -> one licensed Regrid owner search; never a county-wide owner enumeration. */
+export async function lookupProbateCandidateOnRegridAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const token=process.env.REGRID_API_TOKEN?.trim();
+  if(!token) throw new Error('REGRID_API_TOKEN is required for the Regrid parcel API.');
+  const sourceResult=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!sourceResult) throw new Error('Database query did not return a source row.');
+  const source=sourceResult.rows[0];
+  if(!source || source.provider!=='other' || source.adapter_key!=='regrid_api' || source.source_kind!=='assessor_parcel') throw new Error('Targeted lookup requires a registered Regrid assessor source.');
+  if(source.authorization_status!=='approved_contract') throw new Error('Regrid API access requires an approved commercial agreement.');
+  const metadata=source.source_metadata?.targeted_lookup;
+  if(!metadata || metadata.enabled!==true || metadata.reviewed!==true || metadata.automation_permitted!==true || !String(metadata.permission_evidence||'').startsWith('https://')) throw new Error('Regrid lookup requires reviewed API permission evidence and an enabled county mapping.');
+  const countyPath=String(metadata.county_path||'');
+  if(!/^\\/us\\/[a-z]{2}\\/[a-z0-9-]+$/i.test(countyPath)) throw new Error('Regrid source is missing its reviewed state/county path.');
+  const candidateResult=await queryPg(`SELECT * FROM public.probate_property_candidates WHERE candidate_id=$1 AND state_code=$2
+    AND lower(regexp_replace(county_name,'[[:space:]]+county
+export async function lookupProbateCandidateOnArcgisAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const sourceResult=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!sourceResult) throw new Error('Database query did not return a source row.');
+  const source=sourceResult.rows[0];
+  if(!source || source.provider!=='arcgis_hub' || source.source_kind!=='assessor_parcel') throw new Error('Targeted lookup requires a registered ArcGIS assessor source.');
+  if(!['approved_open_license','approved_contract'].includes(String(source.authorization_status))) throw new Error('Targeted lookup source is not approved for automated access.');
+  const metadata=source.source_metadata?.targeted_lookup;
+  if(!metadata || metadata.enabled!==true || metadata.reviewed!==true || metadata.automation_permitted!==true || !String(metadata.permission_evidence||'').startsWith('https://')) throw new Error('Targeted lookup requires a reviewed field mapping, explicit automation permission, and official permission evidence.');
+  const ownerField=String(metadata.owner_field||'');
+  const countyField=metadata.county_field ? String(metadata.county_field) : '';
+  const layerId=Number(metadata.layer_id);
+  if(!Number.isInteger(layerId) || layerId<0 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ownerField) || (countyField && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(countyField))) throw new Error('Targeted lookup field mapping is invalid.');
+  const candidateResult=await queryPg('SELECT * FROM public.probate_property_candidates WHERE candidate_id=$1 AND state_code=$2 AND lower(county_name)=lower($3)',[candidateId,source.jurisdiction_state,source.jurisdiction_county]);
+  if(!candidateResult) throw new Error('Database query did not return candidate state.');
+  const candidate=candidateResult.rows[0];
+  if(!candidate || !candidate.decedent_name || !isActiveProbateStatus(String(candidate.case_status||''))) throw new Error('Targeted lookup requires an active probate candidate with a decedent name in the same county.');
+  const queryHash=digest({sourceId,candidateId,ownerName:normalizeOwnerNameForMatch(String(candidate.decedent_name)),layerId});
+  const audit=await queryPg(`INSERT INTO public.source_targeted_lookup_runs(source_id,candidate_id,query_sha256,status)
+    VALUES($1,$2,$3,'running') RETURNING id`,[sourceId,candidateId,queryHash]);
+  if(!audit) throw new Error('Could not create targeted lookup audit record.');
+  const runId=audit.rows[0].id;
+  let received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    const interval=Math.min(60000,Math.max(5000,Number(metadata.internal_min_interval_ms)||10000));
+    await wait(interval);
+    const url=buildArcgisOwnerLookupUrl(String(source.api_url),layerId,ownerField,String(candidate.decedent_name),countyField,String(source.jurisdiction_county||''),Number(metadata.max_results)||25);
+    const payload=await getJson(url);
+    if(!Array.isArray(payload.features)) throw new Error('ArcGIS targeted lookup returned a response without a feature array.');
+    const rows=payload.features.map((feature:any)=>feature?.attributes).filter((row:any)=>row && typeof row==='object');
+    received=payload.features.length;
+    const ownerIndex=await loadActiveProbateOwnerIndex(source);
+    for(let i=0;i<rows.length;i++){
+      const safeRow=sanitizePublicRecord(rows[i] as Record<string,unknown>);
+      if(normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow))!==normalizeOwnerNameForMatch(String(candidate.decedent_name))){rejected++;continue;}
+      const objectId=fieldValue(safeRow,/^(?:objectid|fid|parcel_id|apn|folio)$/i);
+      if(!objectId){rejected++;continue;}
+      const externalId=`layer-${layerId}:${objectId}`;
+      const hash=digest(safeRow);
+      const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+      if(!prior) throw new Error('Database query did not return observation state.');
+      await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+        ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+        [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
+      if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+      await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
+    }
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='completed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected]);
+    return {pages:1,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='failed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6,error_message=$7 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected,message]);
+    throw error;
+  }
+}
+
+export async function lookupProbateCandidateOnAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
+  const result=await queryPg('SELECT provider FROM public.data_sources WHERE id=$1',[sourceId]);
+  const provider=result?.rows[0]?.provider;
+  if(provider==='socrata') return lookupProbateCandidateOnSocrataAssessor(sourceId,candidateId);
+  if(provider==='arcgis_hub') return lookupProbateCandidateOnArcgisAssessor(sourceId,candidateId);
+  const source=await queryPg('SELECT adapter_key FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(provider==='other' && source?.rows[0]?.adapter_key==='regrid_api') return lookupProbateCandidateOnRegridAssessor(sourceId,candidateId);
+  throw new Error('Targeted assessor lookup supports only reviewed Socrata, ArcGIS Feature Service, and licensed Regrid sources.');
+}
+
+/**
+ * Searches an assessor dataset for one active probate candidate at a time.
+ * It deliberately does not enumerate the assessor dataset or infer access rights:
+ * source authorization and a reviewed exact-field mapping are prerequisites.
+ */
+export async function lookupProbateCandidateOnSocrataAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const sourceResult=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!sourceResult) throw new Error('Database query did not return a source row.');
+  const source=sourceResult.rows[0];
+  if(!source || source.provider!=='socrata' || source.source_kind!=='assessor_parcel') throw new Error('Targeted lookup requires a registered Socrata assessor source.');
+  if(!['approved_open_license','approved_contract'].includes(String(source.authorization_status))) throw new Error('Targeted lookup source is not approved for automated access.');
+  const metadata=source.source_metadata?.targeted_lookup;
+  if(!metadata || metadata.enabled!==true || metadata.reviewed!==true || metadata.automation_permitted!==true || !String(metadata.permission_evidence||'').startsWith('https://')) throw new Error('Targeted lookup requires a reviewed field mapping, explicit automation permission, and official permission evidence.');
+  const ownerField=String(metadata.owner_field||'');
+  const countyField=metadata.county_field ? String(metadata.county_field) : '';
+  if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ownerField) || (countyField && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(countyField))) throw new Error('Targeted lookup field mapping is invalid.');
+  const candidateResult=await queryPg('SELECT * FROM public.probate_property_candidates WHERE candidate_id=$1 AND state_code=$2 AND lower(county_name)=lower($3)',[candidateId,source.jurisdiction_state,source.jurisdiction_county]);
+  if(!candidateResult) throw new Error('Database query did not return candidate state.');
+  const candidate=candidateResult.rows[0];
+  if(!candidate || !candidate.decedent_name || !isActiveProbateStatus(String(candidate.case_status||''))) throw new Error('Targeted lookup requires an active probate candidate with a decedent name in the same county.');
+  const queryHash=digest({sourceId,candidateId,ownerName:normalizeOwnerNameForMatch(String(candidate.decedent_name))});
+  const audit=await queryPg(`INSERT INTO public.source_targeted_lookup_runs(source_id,candidate_id,query_sha256,status)
+    VALUES($1,$2,$3,'running') RETURNING id`,[sourceId,candidateId,queryHash]);
+  if(!audit) throw new Error('Could not create targeted lookup audit record.');
+  const runId=audit.rows[0].id;
+  let received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    const interval=Math.min(60000,Math.max(5000,Number(metadata.internal_min_interval_ms)||10000));
+    await wait(interval);
+    const url=buildSocrataOwnerLookupUrl(String(source.api_url),ownerField,String(candidate.decedent_name),countyField,String(source.jurisdiction_county||''),Number(metadata.max_results)||25);
+    const rows=await getJson(url);
+    if(!Array.isArray(rows)) throw new Error('Socrata targeted lookup returned a non-array response.');
+    received=rows.length;
+    const ownerIndex=await loadActiveProbateOwnerIndex(source);
+    for(let i=0;i<rows.length;i++){
+      const row=rows[i];
+      if(!row || typeof row!=='object'){rejected++;continue;}
+      const safeRow=sanitizePublicRecord(row as Record<string,unknown>);
+      const returnedOwner=normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow));
+      if(returnedOwner!==normalizeOwnerNameForMatch(String(candidate.decedent_name))){rejected++;continue;}
+      const externalId=socrataRecordId(safeRow,i);
+      const hash=digest(safeRow);
+      const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+      if(!prior) throw new Error('Database query did not return observation state.');
+      await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+        ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+        [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
+      if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+      await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
+    }
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='completed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected]);
+    return {pages:1,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='failed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6,error_message=$7 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected,message]);
+    throw error;
+  }
+}
+
+export function buildSocrataPageUrl(apiUrl:string,offset:number,mode:'initial'|'incremental',lastSuccessAt?:string|null):string {
+  const url=new URL(apiUrl);
+  url.searchParams.set('$limit',String(PAGE_SIZE));
+  url.searchParams.set('$offset',String(offset));
+  // Socrata exposes :updated_at on datasets. A five-minute overlap protects
+  // against timestamp precision and delayed indexing; writes are idempotent.
+  if(mode==='incremental' && lastSuccessAt){
+    const watermark=Date.parse(lastSuccessAt);
+    if(Number.isFinite(watermark)){
+      const since=new Date(Math.max(0,watermark-5*60_000)).toISOString();
+      url.searchParams.set('$where',`:updated_at >= '${since}'`);
+      url.searchParams.set('$order',':updated_at ASC');
+    }
+  }
+  return url.toString();
+}
+function socrataRecordId(row:any,index:number): string {
+  const id = row?.id ?? row?.sid ?? row?.parcel_id ?? row?.apn ?? row?.parcel_number ?? row?.case_number;
+  return id == null ? `row-${index}-${digest(row).slice(0,16)}` : String(id);
+}
+export async function collectApprovedSocrataSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const src = await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!src) throw new Error('Database query did not return a result.');
+  const source = src.rows[0];
+  if(!source) throw new Error(`Unknown source ${sourceId}`);
+  if(source.provider!=='socrata') throw new Error('This collector only accepts Socrata sources.');
+  if(mode==='incremental' && !source.last_success_at) throw new Error('Socrata incremental sync requires a completed initial ingestion first.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by its explicit open-license evidence.');
+  const ownerIndex=['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind)) ? await loadActiveProbateOwnerIndex(source) : new Map<string,ActiveProbateOwner[]>();
+  const run = await queryPg(`INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id`,[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
+  const runId=run.rows[0].id;
+  let offset=mode==='initial'?Math.max(0,Number(source.last_cursor||0)):0,pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try {
+    while(pages<2000){
+      const pageUrl=buildSocrataPageUrl(String(source.api_url),offset,mode,source.last_success_at ? String(source.last_success_at) : null);
+      const rows=await getJson(pageUrl);
+      if(!Array.isArray(rows)) throw new Error('Socrata returned a non-array page.');
+      pages++;received+=rows.length;
+      for(let i=0;i<rows.length;i++){
+        const row=rows[i];if(!row||typeof row!=='object'){rejected++;continue;}
+        const safeRow=sanitizePublicRecord(row as Record<string,unknown>);
+        const externalId=socrataRecordId(safeRow,offset+i);const hash=digest(safeRow);
+        const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+        if(!prior) throw new Error('Database query did not return observation state.');
+        await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+          VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+          ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+          [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
+        if(prior.rowCount===0) inserted++; else if(prior.rows[0].payload_sha256===hash) unchanged++; else updated++;
+        await persistProbateEvent(source,safeRow,externalId);
+        await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
+      }
+      if(rows.length<PAGE_SIZE) break;
+      offset+=rows.length;
+      await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,String(offset)]);
+      await wait(2000);
+      if(pages>=2000) throw new Error("Socrata source exceeded the 1,000,000-row safety ceiling; checkpointed continuation is required.");
+    }
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    // Incremental mode is a :updated_at delta, not a full snapshot. Never mark
+    // untouched observations stale from a delta window; deletions require a
+    // separately authorized full-snapshot reconciliation.
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),last_modified_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
+    return {pages,received,inserted,updated,unchanged,rejected};
+  } catch(error) {
+    const message=error instanceof Error?error.message:String(error);
+    const pause=message.match(/SOURCE_PAUSE:(401|403|429|503):([^:]*):/);
+    const challenge=/access challenge|non-json response/i.test(message);
+    const blocked=Boolean(pause&&(pause[1]==='401'||pause[1]==='403'))||challenge;
+    const retryMs=pause?retryAfterMs(pause[2]||null):null;
+    const nextEligible=blocked?'':new Date(Date.now()+Math.max(retryMs??(pause?60*60_000:15*60_000),15*60_000)).toISOString();
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
+    await queryPg(`UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2,next_eligible_at=NULLIF($3,'')::timestamptz,authorization_status=CASE WHEN $4 THEN 'pending_review' ELSE authorization_status END WHERE id=$1`,[sourceId,message,nextEligible,blocked]);
+    throw error;
+  }
+}
+
+export function parseArcgisCheckpoint(value: unknown): { layerIndex: number; offset: number } {
+  if (value == null || value === '') return { layerIndex: 0, offset: 0 };
+  const raw = String(value);
+  if (/^[0-9]+$/.test(raw)) return { layerIndex: 0, offset: Number(raw) };
+  try {
+    const parsed = JSON.parse(raw);
+    if (Number.isInteger(parsed.layerIndex) && parsed.layerIndex >= 0 &&
+        Number.isInteger(parsed.offset) && parsed.offset >= 0) {
+      return { layerIndex: parsed.layerIndex, offset: parsed.offset };
+    }
+  } catch {
+    // Report a single deterministic error below; never silently restart an unknown cursor.
+  }
+  throw new Error('ArcGIS initial-ingestion checkpoint is invalid; refusing to restart at an unknown position.');
+}
+
+/** Collects only publicly shared ArcGIS Feature Services carrying explicit open-license metadata. */
+export async function collectApprovedArcgisSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const src=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!src) throw new Error('Database query did not return a source row.');
+  const source=src.rows[0];
+  if(!source) throw new Error(`Unknown source ${sourceId}`);
+  if(source.provider!=='arcgis_hub') throw new Error('This collector only accepts ArcGIS sources.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by explicit open-license evidence.');
+  const ownerIndex=['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind)) ? await loadActiveProbateOwnerIndex(source) : new Map<string,ActiveProbateOwner[]>();
+  const serviceUrl=new URL(String(source.api_url));serviceUrl.searchParams.set('f','json');
+  const service=await getJson(serviceUrl.toString());
+  const layers=[...(Array.isArray(service.layers)?service.layers:[]),...(Array.isArray(service.tables)?service.tables:[])];
+  if(layers.length===0) throw new Error('ArcGIS item is not a queryable Feature Service.');
+  const checkpoint=mode==='initial' ? parseArcgisCheckpoint(source.last_cursor) : {layerIndex:0,offset:0};
+  const resumeLayerIndex=checkpoint.layerIndex;
+  const resumeOffset=checkpoint.offset;
+  if(resumeLayerIndex>layers.length) throw new Error('ArcGIS checkpoint references a layer outside the current service schema.');
+  const run=await queryPg('INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id',[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
+  const runId=run.rows[0].id;
+  let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    for(let layerIndex=resumeLayerIndex;layerIndex<layers.length;layerIndex++){
+      const layer=layers[layerIndex];
+      const layerBase=String(source.api_url).replace(/\/$/,'')+'/'+Number(layer.id);
+      const idsUrl=new URL(`${layerBase}/query`);
+      idsUrl.searchParams.set('where','1=1');idsUrl.searchParams.set('returnIdsOnly','true');idsUrl.searchParams.set('f','json');
+      const idResult=await getJson(idsUrl.toString());
+      const objectIds=Array.isArray(idResult.objectIds)?idResult.objectIds:[];
+      const firstOffset=mode==='initial' && layerIndex===resumeLayerIndex ? resumeOffset : 0;
+      for(let offset=firstOffset;offset<objectIds.length;offset+=PAGE_SIZE){
+        const batch=objectIds.slice(offset,offset+PAGE_SIZE);
+        const pageUrl=new URL(`${layerBase}/query`);
+        pageUrl.searchParams.set('objectIds',batch.join(','));pageUrl.searchParams.set('outFields','*');
+        pageUrl.searchParams.set('returnGeometry','true');pageUrl.searchParams.set('f','json');
+        const page=await getJson(pageUrl.toString());
+        const features=Array.isArray(page.features)?page.features:[];
+        pages++;received+=features.length;
+        for(let i=0;i<features.length;i++){
+          const feature=features[i];const attrs=feature?.attributes;
+          if(!attrs||typeof attrs!=='object'){rejected++;continue;}
+          const safeAttrs=sanitizePublicRecord(attrs as Record<string,unknown>);
+          const externalId=String(safeAttrs.OBJECTID??safeAttrs.objectid??safeAttrs.FID??batch[i]??'');
+          if(!externalId){rejected++;continue;}
+          const payload={attributes:safeAttrs,geometry:feature.geometry??null,layerId:layer.id,layerName:layer.name??''};
+          const hash=digest(payload);
+          const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,`${layer.id}:${externalId}`]);
+          if(!prior) throw new Error('Database query did not return observation state.');
+          await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+            VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+            ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+            [sourceId,`${layer.id}:${externalId}`,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(payload),hash]);
+          if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+          await persistProbateEvent(source,payload.attributes,`${layer.id}:${externalId}`);
+          await persistAssessorMatch(source,payload.attributes,`${layer.id}:${externalId}`,ownerIndex);
+        }
+        await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,JSON.stringify({layerIndex,offset:offset+batch.length})]);
+        await wait(2000);
+      }
+      if(mode==='initial') await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,JSON.stringify({layerIndex:layerIndex+1,offset:0})]);
+    }
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
+    return {pages,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
+    await queryPg('UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2 WHERE id=$1',[sourceId,message]);
+    throw error;
+  }
+}
+,'','i'))=lower(regexp_replace($3,'[[:space:]]+county
+export async function lookupProbateCandidateOnArcgisAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const sourceResult=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!sourceResult) throw new Error('Database query did not return a source row.');
+  const source=sourceResult.rows[0];
+  if(!source || source.provider!=='arcgis_hub' || source.source_kind!=='assessor_parcel') throw new Error('Targeted lookup requires a registered ArcGIS assessor source.');
+  if(!['approved_open_license','approved_contract'].includes(String(source.authorization_status))) throw new Error('Targeted lookup source is not approved for automated access.');
+  const metadata=source.source_metadata?.targeted_lookup;
+  if(!metadata || metadata.enabled!==true || metadata.reviewed!==true || metadata.automation_permitted!==true || !String(metadata.permission_evidence||'').startsWith('https://')) throw new Error('Targeted lookup requires a reviewed field mapping, explicit automation permission, and official permission evidence.');
+  const ownerField=String(metadata.owner_field||'');
+  const countyField=metadata.county_field ? String(metadata.county_field) : '';
+  const layerId=Number(metadata.layer_id);
+  if(!Number.isInteger(layerId) || layerId<0 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ownerField) || (countyField && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(countyField))) throw new Error('Targeted lookup field mapping is invalid.');
+  const candidateResult=await queryPg('SELECT * FROM public.probate_property_candidates WHERE candidate_id=$1 AND state_code=$2 AND lower(county_name)=lower($3)',[candidateId,source.jurisdiction_state,source.jurisdiction_county]);
+  if(!candidateResult) throw new Error('Database query did not return candidate state.');
+  const candidate=candidateResult.rows[0];
+  if(!candidate || !candidate.decedent_name || !isActiveProbateStatus(String(candidate.case_status||''))) throw new Error('Targeted lookup requires an active probate candidate with a decedent name in the same county.');
+  const queryHash=digest({sourceId,candidateId,ownerName:normalizeOwnerNameForMatch(String(candidate.decedent_name)),layerId});
+  const audit=await queryPg(`INSERT INTO public.source_targeted_lookup_runs(source_id,candidate_id,query_sha256,status)
+    VALUES($1,$2,$3,'running') RETURNING id`,[sourceId,candidateId,queryHash]);
+  if(!audit) throw new Error('Could not create targeted lookup audit record.');
+  const runId=audit.rows[0].id;
+  let received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    const interval=Math.min(60000,Math.max(5000,Number(metadata.internal_min_interval_ms)||10000));
+    await wait(interval);
+    const url=buildArcgisOwnerLookupUrl(String(source.api_url),layerId,ownerField,String(candidate.decedent_name),countyField,String(source.jurisdiction_county||''),Number(metadata.max_results)||25);
+    const payload=await getJson(url);
+    if(!Array.isArray(payload.features)) throw new Error('ArcGIS targeted lookup returned a response without a feature array.');
+    const rows=payload.features.map((feature:any)=>feature?.attributes).filter((row:any)=>row && typeof row==='object');
+    received=payload.features.length;
+    const ownerIndex=await loadActiveProbateOwnerIndex(source);
+    for(let i=0;i<rows.length;i++){
+      const safeRow=sanitizePublicRecord(rows[i] as Record<string,unknown>);
+      if(normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow))!==normalizeOwnerNameForMatch(String(candidate.decedent_name))){rejected++;continue;}
+      const objectId=fieldValue(safeRow,/^(?:objectid|fid|parcel_id|apn|folio)$/i);
+      if(!objectId){rejected++;continue;}
+      const externalId=`layer-${layerId}:${objectId}`;
+      const hash=digest(safeRow);
+      const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+      if(!prior) throw new Error('Database query did not return observation state.');
+      await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+        ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+        [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
+      if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+      await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
+    }
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='completed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected]);
+    return {pages:1,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='failed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6,error_message=$7 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected,message]);
+    throw error;
+  }
+}
+
+export async function lookupProbateCandidateOnAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
+  const result=await queryPg('SELECT provider FROM public.data_sources WHERE id=$1',[sourceId]);
+  const provider=result?.rows[0]?.provider;
+  if(provider==='socrata') return lookupProbateCandidateOnSocrataAssessor(sourceId,candidateId);
+  if(provider==='arcgis_hub') return lookupProbateCandidateOnArcgisAssessor(sourceId,candidateId);
+  throw new Error('Targeted assessor lookup supports only reviewed Socrata and ArcGIS Feature Service sources.');
+}
+
+/**
+ * Searches an assessor dataset for one active probate candidate at a time.
+ * It deliberately does not enumerate the assessor dataset or infer access rights:
+ * source authorization and a reviewed exact-field mapping are prerequisites.
+ */
+export async function lookupProbateCandidateOnSocrataAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const sourceResult=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!sourceResult) throw new Error('Database query did not return a source row.');
+  const source=sourceResult.rows[0];
+  if(!source || source.provider!=='socrata' || source.source_kind!=='assessor_parcel') throw new Error('Targeted lookup requires a registered Socrata assessor source.');
+  if(!['approved_open_license','approved_contract'].includes(String(source.authorization_status))) throw new Error('Targeted lookup source is not approved for automated access.');
+  const metadata=source.source_metadata?.targeted_lookup;
+  if(!metadata || metadata.enabled!==true || metadata.reviewed!==true || metadata.automation_permitted!==true || !String(metadata.permission_evidence||'').startsWith('https://')) throw new Error('Targeted lookup requires a reviewed field mapping, explicit automation permission, and official permission evidence.');
+  const ownerField=String(metadata.owner_field||'');
+  const countyField=metadata.county_field ? String(metadata.county_field) : '';
+  if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ownerField) || (countyField && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(countyField))) throw new Error('Targeted lookup field mapping is invalid.');
+  const candidateResult=await queryPg('SELECT * FROM public.probate_property_candidates WHERE candidate_id=$1 AND state_code=$2 AND lower(county_name)=lower($3)',[candidateId,source.jurisdiction_state,source.jurisdiction_county]);
+  if(!candidateResult) throw new Error('Database query did not return candidate state.');
+  const candidate=candidateResult.rows[0];
+  if(!candidate || !candidate.decedent_name || !isActiveProbateStatus(String(candidate.case_status||''))) throw new Error('Targeted lookup requires an active probate candidate with a decedent name in the same county.');
+  const queryHash=digest({sourceId,candidateId,ownerName:normalizeOwnerNameForMatch(String(candidate.decedent_name))});
+  const audit=await queryPg(`INSERT INTO public.source_targeted_lookup_runs(source_id,candidate_id,query_sha256,status)
+    VALUES($1,$2,$3,'running') RETURNING id`,[sourceId,candidateId,queryHash]);
+  if(!audit) throw new Error('Could not create targeted lookup audit record.');
+  const runId=audit.rows[0].id;
+  let received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    const interval=Math.min(60000,Math.max(5000,Number(metadata.internal_min_interval_ms)||10000));
+    await wait(interval);
+    const url=buildSocrataOwnerLookupUrl(String(source.api_url),ownerField,String(candidate.decedent_name),countyField,String(source.jurisdiction_county||''),Number(metadata.max_results)||25);
+    const rows=await getJson(url);
+    if(!Array.isArray(rows)) throw new Error('Socrata targeted lookup returned a non-array response.');
+    received=rows.length;
+    const ownerIndex=await loadActiveProbateOwnerIndex(source);
+    for(let i=0;i<rows.length;i++){
+      const row=rows[i];
+      if(!row || typeof row!=='object'){rejected++;continue;}
+      const safeRow=sanitizePublicRecord(row as Record<string,unknown>);
+      const returnedOwner=normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow));
+      if(returnedOwner!==normalizeOwnerNameForMatch(String(candidate.decedent_name))){rejected++;continue;}
+      const externalId=socrataRecordId(safeRow,i);
+      const hash=digest(safeRow);
+      const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+      if(!prior) throw new Error('Database query did not return observation state.');
+      await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+        ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+        [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
+      if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+      await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
+    }
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='completed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected]);
+    return {pages:1,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='failed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6,error_message=$7 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected,message]);
+    throw error;
+  }
+}
+
+export function buildSocrataPageUrl(apiUrl:string,offset:number,mode:'initial'|'incremental',lastSuccessAt?:string|null):string {
+  const url=new URL(apiUrl);
+  url.searchParams.set('$limit',String(PAGE_SIZE));
+  url.searchParams.set('$offset',String(offset));
+  // Socrata exposes :updated_at on datasets. A five-minute overlap protects
+  // against timestamp precision and delayed indexing; writes are idempotent.
+  if(mode==='incremental' && lastSuccessAt){
+    const watermark=Date.parse(lastSuccessAt);
+    if(Number.isFinite(watermark)){
+      const since=new Date(Math.max(0,watermark-5*60_000)).toISOString();
+      url.searchParams.set('$where',`:updated_at >= '${since}'`);
+      url.searchParams.set('$order',':updated_at ASC');
+    }
+  }
+  return url.toString();
+}
+function socrataRecordId(row:any,index:number): string {
+  const id = row?.id ?? row?.sid ?? row?.parcel_id ?? row?.apn ?? row?.parcel_number ?? row?.case_number;
+  return id == null ? `row-${index}-${digest(row).slice(0,16)}` : String(id);
+}
+export async function collectApprovedSocrataSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const src = await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!src) throw new Error('Database query did not return a result.');
+  const source = src.rows[0];
+  if(!source) throw new Error(`Unknown source ${sourceId}`);
+  if(source.provider!=='socrata') throw new Error('This collector only accepts Socrata sources.');
+  if(mode==='incremental' && !source.last_success_at) throw new Error('Socrata incremental sync requires a completed initial ingestion first.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by its explicit open-license evidence.');
+  const ownerIndex=['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind)) ? await loadActiveProbateOwnerIndex(source) : new Map<string,ActiveProbateOwner[]>();
+  const run = await queryPg(`INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id`,[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
+  const runId=run.rows[0].id;
+  let offset=mode==='initial'?Math.max(0,Number(source.last_cursor||0)):0,pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try {
+    while(pages<2000){
+      const pageUrl=buildSocrataPageUrl(String(source.api_url),offset,mode,source.last_success_at ? String(source.last_success_at) : null);
+      const rows=await getJson(pageUrl);
+      if(!Array.isArray(rows)) throw new Error('Socrata returned a non-array page.');
+      pages++;received+=rows.length;
+      for(let i=0;i<rows.length;i++){
+        const row=rows[i];if(!row||typeof row!=='object'){rejected++;continue;}
+        const safeRow=sanitizePublicRecord(row as Record<string,unknown>);
+        const externalId=socrataRecordId(safeRow,offset+i);const hash=digest(safeRow);
+        const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+        if(!prior) throw new Error('Database query did not return observation state.');
+        await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+          VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+          ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+          [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
+        if(prior.rowCount===0) inserted++; else if(prior.rows[0].payload_sha256===hash) unchanged++; else updated++;
+        await persistProbateEvent(source,safeRow,externalId);
+        await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
+      }
+      if(rows.length<PAGE_SIZE) break;
+      offset+=rows.length;
+      await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,String(offset)]);
+      await wait(2000);
+      if(pages>=2000) throw new Error("Socrata source exceeded the 1,000,000-row safety ceiling; checkpointed continuation is required.");
+    }
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    // Incremental mode is a :updated_at delta, not a full snapshot. Never mark
+    // untouched observations stale from a delta window; deletions require a
+    // separately authorized full-snapshot reconciliation.
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),last_modified_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
+    return {pages,received,inserted,updated,unchanged,rejected};
+  } catch(error) {
+    const message=error instanceof Error?error.message:String(error);
+    const pause=message.match(/SOURCE_PAUSE:(401|403|429|503):([^:]*):/);
+    const challenge=/access challenge|non-json response/i.test(message);
+    const blocked=Boolean(pause&&(pause[1]==='401'||pause[1]==='403'))||challenge;
+    const retryMs=pause?retryAfterMs(pause[2]||null):null;
+    const nextEligible=blocked?'':new Date(Date.now()+Math.max(retryMs??(pause?60*60_000:15*60_000),15*60_000)).toISOString();
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
+    await queryPg(`UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2,next_eligible_at=NULLIF($3,'')::timestamptz,authorization_status=CASE WHEN $4 THEN 'pending_review' ELSE authorization_status END WHERE id=$1`,[sourceId,message,nextEligible,blocked]);
+    throw error;
+  }
+}
+
+export function parseArcgisCheckpoint(value: unknown): { layerIndex: number; offset: number } {
+  if (value == null || value === '') return { layerIndex: 0, offset: 0 };
+  const raw = String(value);
+  if (/^[0-9]+$/.test(raw)) return { layerIndex: 0, offset: Number(raw) };
+  try {
+    const parsed = JSON.parse(raw);
+    if (Number.isInteger(parsed.layerIndex) && parsed.layerIndex >= 0 &&
+        Number.isInteger(parsed.offset) && parsed.offset >= 0) {
+      return { layerIndex: parsed.layerIndex, offset: parsed.offset };
+    }
+  } catch {
+    // Report a single deterministic error below; never silently restart an unknown cursor.
+  }
+  throw new Error('ArcGIS initial-ingestion checkpoint is invalid; refusing to restart at an unknown position.');
+}
+
+/** Collects only publicly shared ArcGIS Feature Services carrying explicit open-license metadata. */
+export async function collectApprovedArcgisSource(sourceId:string, mode:'initial'|'incremental'='incremental'):Promise<CollectionResult>{
+  if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
+  const src=await queryPg('SELECT * FROM public.data_sources WHERE id=$1',[sourceId]);
+  if(!src) throw new Error('Database query did not return a source row.');
+  const source=src.rows[0];
+  if(!source) throw new Error(`Unknown source ${sourceId}`);
+  if(source.provider!=='arcgis_hub') throw new Error('This collector only accepts ArcGIS sources.');
+  if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by explicit open-license evidence.');
+  const ownerIndex=['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind)) ? await loadActiveProbateOwnerIndex(source) : new Map<string,ActiveProbateOwner[]>();
+  const serviceUrl=new URL(String(source.api_url));serviceUrl.searchParams.set('f','json');
+  const service=await getJson(serviceUrl.toString());
+  const layers=[...(Array.isArray(service.layers)?service.layers:[]),...(Array.isArray(service.tables)?service.tables:[])];
+  if(layers.length===0) throw new Error('ArcGIS item is not a queryable Feature Service.');
+  const checkpoint=mode==='initial' ? parseArcgisCheckpoint(source.last_cursor) : {layerIndex:0,offset:0};
+  const resumeLayerIndex=checkpoint.layerIndex;
+  const resumeOffset=checkpoint.offset;
+  if(resumeLayerIndex>layers.length) throw new Error('ArcGIS checkpoint references a layer outside the current service schema.');
+  const run=await queryPg('INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id',[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
+  const runId=run.rows[0].id;
+  let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    for(let layerIndex=resumeLayerIndex;layerIndex<layers.length;layerIndex++){
+      const layer=layers[layerIndex];
+      const layerBase=String(source.api_url).replace(/\/$/,'')+'/'+Number(layer.id);
+      const idsUrl=new URL(`${layerBase}/query`);
+      idsUrl.searchParams.set('where','1=1');idsUrl.searchParams.set('returnIdsOnly','true');idsUrl.searchParams.set('f','json');
+      const idResult=await getJson(idsUrl.toString());
+      const objectIds=Array.isArray(idResult.objectIds)?idResult.objectIds:[];
+      const firstOffset=mode==='initial' && layerIndex===resumeLayerIndex ? resumeOffset : 0;
+      for(let offset=firstOffset;offset<objectIds.length;offset+=PAGE_SIZE){
+        const batch=objectIds.slice(offset,offset+PAGE_SIZE);
+        const pageUrl=new URL(`${layerBase}/query`);
+        pageUrl.searchParams.set('objectIds',batch.join(','));pageUrl.searchParams.set('outFields','*');
+        pageUrl.searchParams.set('returnGeometry','true');pageUrl.searchParams.set('f','json');
+        const page=await getJson(pageUrl.toString());
+        const features=Array.isArray(page.features)?page.features:[];
+        pages++;received+=features.length;
+        for(let i=0;i<features.length;i++){
+          const feature=features[i];const attrs=feature?.attributes;
+          if(!attrs||typeof attrs!=='object'){rejected++;continue;}
+          const safeAttrs=sanitizePublicRecord(attrs as Record<string,unknown>);
+          const externalId=String(safeAttrs.OBJECTID??safeAttrs.objectid??safeAttrs.FID??batch[i]??'');
+          if(!externalId){rejected++;continue;}
+          const payload={attributes:safeAttrs,geometry:feature.geometry??null,layerId:layer.id,layerName:layer.name??''};
+          const hash=digest(payload);
+          const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,`${layer.id}:${externalId}`]);
+          if(!prior) throw new Error('Database query did not return observation state.');
+          await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+            VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+            ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+            [sourceId,`${layer.id}:${externalId}`,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(payload),hash]);
+          if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+          await persistProbateEvent(source,payload.attributes,`${layer.id}:${externalId}`);
+          await persistAssessorMatch(source,payload.attributes,`${layer.id}:${externalId}`,ownerIndex);
+        }
+        await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,JSON.stringify({layerIndex,offset:offset+batch.length})]);
+        await wait(2000);
+      }
+      if(mode==='initial') await queryPg('UPDATE public.data_sources SET last_cursor=$2,last_checked_at=now() WHERE id=$1',[sourceId,JSON.stringify({layerIndex:layerIndex+1,offset:0})]);
+    }
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='completed',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected]);
+    await queryPg('UPDATE public.source_observations SET is_current=false WHERE source_id=$1 AND last_seen_at < (SELECT started_at FROM public.source_ingestion_runs WHERE id=$2)',[sourceId,runId]);
+    await queryPg('UPDATE public.data_sources SET last_cursor=NULL,last_success_at=now(),consecutive_failures=0,paused_reason=NULL,next_eligible_at=NULL WHERE id=$1',[sourceId]);
+    return {pages,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_ingestion_runs SET completed_at=now(),status='partial',pages_fetched=$2,records_received=$3,records_inserted=$4,records_updated=$5,records_unchanged=$6,records_rejected=$7,error_message=$8 WHERE id=$1`,[runId,pages,received,inserted,updated,unchanged,rejected,message]);
+    await queryPg('UPDATE public.data_sources SET consecutive_failures=consecutive_failures+1,paused_reason=$2 WHERE id=$1',[sourceId,message]);
+    throw error;
+  }
+}
+,'','i'))`,
+    [candidateId,source.jurisdiction_state,source.jurisdiction_county]);
+  if(!candidateResult) throw new Error('Database query did not return candidate state.');
+  const candidate=candidateResult.rows[0];
+  if(!candidate || !candidate.decedent_name || !isActiveProbateStatus(String(candidate.case_status||''))) throw new Error('Regrid lookup requires an active probate candidate with a decedent name in the same county.');
+  const ownerQuery=formatRegridOwnerQuery(String(candidate.decedent_name));
+  const queryHash=digest({sourceId,candidateId,ownerName:normalizeOwnerNameForMatch(String(candidate.decedent_name)),countyPath});
+  const audit=await queryPg(`INSERT INTO public.source_targeted_lookup_runs(source_id,candidate_id,query_sha256,status)
+    VALUES($1,$2,$3,'running') RETURNING id`,[sourceId,candidateId,queryHash]);
+  if(!audit) throw new Error('Could not create targeted lookup audit record.');
+  const runId=audit.rows[0].id;
+  let received=0,inserted=0,updated=0,unchanged=0,rejected=0;
+  try{
+    const interval=Math.min(60000,Math.max(5000,Number(metadata.internal_min_interval_ms)||10000));
+    await wait(interval);
+    const url=buildRegridOwnerLookupUrl(String(source.api_url||'https://app.regrid.com/api/v2/parcels/owner'),ownerQuery,countyPath,Number(metadata.max_results)||25);
+    const payload=await getRegridJson(url,token);
+    if(!Array.isArray(payload.features)) throw new Error('Regrid owner lookup returned a response without a feature array.');
+    received=payload.features.length;
+    const ownerIndex=await loadActiveProbateOwnerIndex(source);
+    for(let i=0;i<payload.features.length;i++){
+      const feature=payload.features[i];
+      const properties=feature?.properties;
+      if(!properties || typeof properties!=='object'){rejected++;continue;}
+      const safeRow=sanitizePublicRecord(properties as Record<string,unknown>);
+      const returnedOwner=normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow));
+      if(returnedOwner!==normalizeOwnerNameForMatch(String(candidate.decedent_name))){rejected++;continue;}
+      const externalId=String(fieldValue(safeRow,/^(?:ll_uuid|regrid_id|parcel_id|apn|parcelnumb|parcel_number)$/i)||feature.id||'');
+      if(!externalId){rejected++;continue;}
+      const hash=digest(safeRow);
+      const prior=await queryPg('SELECT payload_sha256 FROM public.source_observations WHERE source_id=$1 AND external_record_id=$2',[sourceId,externalId]);
+      if(!prior) throw new Error('Database query did not return observation state.');
+      await queryPg(`INSERT INTO public.source_observations(source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
+        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)
+        ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,last_seen_at=now(),is_current=true`,
+        [sourceId,externalId,source.source_kind,source.jurisdiction_state,source.jurisdiction_county,JSON.stringify(safeRow),hash]);
+      if(prior.rowCount===0)inserted++;else if(prior.rows[0].payload_sha256===hash)unchanged++;else updated++;
+      await persistAssessorMatch(source,safeRow,externalId,ownerIndex);
+    }
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='completed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected]);
+    return {pages:1,received,inserted,updated,unchanged,rejected};
+  }catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    await queryPg(`UPDATE public.source_targeted_lookup_runs SET completed_at=now(),status='failed',records_received=$2,records_inserted=$3,records_updated=$4,records_unchanged=$5,records_rejected=$6,error_message=$7 WHERE id=$1`,[runId,received,inserted,updated,unchanged,rejected,message]);
+    throw error;
+  }
+}
+
 /** Exact, audited one-candidate ArcGIS Feature Service lookup. */
 export async function lookupProbateCandidateOnArcgisAssessor(sourceId:string,candidateId:string):Promise<CollectionResult>{
   if(!isPostgresConfigured()) throw new Error('DATABASE_URL is required.');
