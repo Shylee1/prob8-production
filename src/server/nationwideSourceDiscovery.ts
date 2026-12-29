@@ -399,14 +399,14 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
   const service=await getJson(serviceUrl.toString());
   const layers=[...(Array.isArray(service.layers)?service.layers:[]),...(Array.isArray(service.tables)?service.tables:[])];
   if(layers.length===0) throw new Error('ArcGIS item is not a queryable Feature Service.');
-  const run=await queryPg('INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id',[sourceId,mode]);
-  if(!run) throw new Error('Could not create source ingestion run.');
-  const runId=run.rows[0].id;
-  let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
   const checkpoint=mode==='initial' ? parseArcgisCheckpoint(source.last_cursor) : {layerIndex:0,offset:0};
   const resumeLayerIndex=checkpoint.layerIndex;
   const resumeOffset=checkpoint.offset;
   if(resumeLayerIndex>layers.length) throw new Error('ArcGIS checkpoint references a layer outside the current service schema.');
+  const run=await queryPg('INSERT INTO public.source_ingestion_runs(source_id,run_mode) VALUES($1,$2) RETURNING id',[sourceId,mode]);
+  if(!run) throw new Error('Could not create source ingestion run.');
+  const runId=run.rows[0].id;
+  let pages=0,received=0,inserted=0,updated=0,unchanged=0,rejected=0;
   try{
     for(let layerIndex=resumeLayerIndex;layerIndex<layers.length;layerIndex++){
       const layer=layers[layerIndex];
