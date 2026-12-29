@@ -158,3 +158,16 @@ Raw observations retain source ID, external record ID, original payload, payload
 ## Nationwide coverage status
 
 The nationwide source inventory is a research deliverable, not something to infer from state landing-page links. Each state must be researched for its actual statewide case portal or county-by-county clerk portals, probate case codes, published access rules, search controls, coverage gaps and property-record systems. The source registry must contain those exact endpoints before claiming that a state is connected. The official state-court directory is a starting point for research, not a runtime source: https://www.dcbar.org/for-lawyers/external-resources/legal-links/courts-state-links.
+
+
+## Census county-equivalent directory foundation
+
+Prob8's county-only hydration path uses the official U.S. Census Bureau 2026 National Counties Gazetteer, downloaded as one state file for each of the 50 states and Washington, D.C. The source provides county-equivalent GEOIDs, names, land/water area, and representative internal-point coordinates. It does not provide parcel ownership, situs addresses, assessor values, probate filings, or estate/property matches.
+
+- Official release directory: https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2026_Gazetteer/
+- Files follow the Census `2026_gaz_counties_{state FIPS}.txt` naming pattern.
+- Import validates the state FIPS prefix, five-character GEOID, required columns, coordinate bounds, uniqueness, and presence of all 51 state/DC jurisdictions before any database write.
+- Writes are batched and idempotent into `public.us_county_directory`; rows are updated only when the source-row SHA-256 changes.
+- Run only after the `DATABASE_URL` secret is configured: `npm run hydrate:us -- --counties-only`.
+- The GitHub Actions workflow is manual and requires an explicit confirmation input. It does not run court searches or enable any courthouse adapter.
+- County-equivalent geography is a directory/index layer. It must never be counted as property inventory, probate cases, leads, or active listings.
