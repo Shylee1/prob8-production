@@ -12,6 +12,17 @@ describe('nationwide source discovery primitives',()=>{
       {from:'2026-02-01',to:'2026-02-02'}
     ]);
   });
+  it('filters initial Broward case discovery to active/open probate cases',()=>{
+    const url=new URL(buildBrowardSearchUrl('search_cases_filed',{from:'2026-01-01',to:'2026-01-31'},1,'test-key','initial'));
+    assert.equal(url.searchParams.get('court_type_code'),'PR');
+    assert.equal(url.searchParams.get('case_disposition_code'),'open');
+    assert.equal(url.searchParams.get('date_to_use'),'filed');
+  });
+  it('leaves Broward disposition refresh unfiltered to capture closed/status-changed cases',()=>{
+    const url=new URL(buildBrowardSearchUrl('search_disposition',{from:'2026-01-01',to:'2026-01-31'},1,'test-key','incremental'));
+    assert.equal(url.searchParams.has('case_disposition_code'),false);
+  });
+
   it('uses Broward probate court filters and disposition refresh endpoints',()=>{
     const url=new URL(buildBrowardSearchUrl('search_disposition',{from:'2026-01-01',to:'2026-01-31'},2,'test-key','incremental'));
     assert.equal(url.hostname,'api.browardclerk.org');
