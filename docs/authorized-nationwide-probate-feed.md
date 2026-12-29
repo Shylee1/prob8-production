@@ -1,6 +1,6 @@
 # Prob8 Fixed Court-Source Registry & Direct Supabase Ingestion
 
-Prob8 does not depend on a commercial nationwide feed. Court and property sources are researched in advance, registered as fixed endpoints, and called directly by source-specific workers. Scheduled collection does not perform general internet searches or dynamically discover new providers.
+Prob8 does not depend on commercial nationwide feeds or third-party commercial data APIs. Court and property records are collected directly from researched, fixed official government sources through source-specific workers. Scheduled collection does not perform general internet searches or dynamically discover new providers.
 
 ## Execution architecture
 
@@ -205,15 +205,4 @@ Prob8's county-only hydration path uses the official U.S. Census Bureau 2026 Nat
 The Census directory supplies county geography only. Prob8 does not create one adapter per county. The reusable `county_data_coverage` view joins the county directory to the fixed source registry and counts only sources that have an approved authorization status, a configured adapter, and no pause reason. A source with no county assignment counts as statewide/nationwide only when its metadata or documented coverage explicitly says so; null county is not treated as nationwide coverage.
 
 Run `npm run coverage:us` after applying the source schema to produce a county-by-county report and state summaries for enabled probate and assessor sources. This is a coverage audit, not a claim that all counties are currently covered. It deliberately distinguishes the number of counties in the Census directory from counties with an operational probate source, an operational assessor source, or both.
-
-## Licensed national probate file feeds
-
-Prob8 now includes a generic CSV/JSONL importer for a licensed national or multi-state probate data feed. This is the integration path for a provider that delivers county/state/national files instead of exposing a documented API. It avoids writing one court scraper per county and uses a reviewed field map to normalize each provider's schema into Prob8's existing probate-event and candidate model.
-
-- Register the provider source with `adapter_key=licensed_probate_csv`, `source_kind=probate_docket` (or `estate_notice`), and `authorization_status=approved_contract`.
-- Configure `source_metadata.feed_mapping` with `enabled=true`, `reviewed=true`, `automation_permitted=true`, an HTTPS `permission_evidence` URL, and source column names for `state`, `county`, `case_number`, `decedent_name`, and `case_status`. Optional mappings include filing date, source-provided record-update and source-refresh timestamps, explicit property/situs address, parcel/APN, source URL, and stable external ID. Source-provided record-update and source-refresh dates are stored separately from Prob8's `last_seen_at` timestamp so old vendor snapshots cannot be presented as newly refreshed records. Set `max_records_per_run` to the reviewed contract limit.
-- Store the feed file locally in the ingestion worker and run `npm run ingest:licensed-probate -- --source=<source-id> --file=<path> [--format=csv|jsonl]`. CSV is the default; JSONL is also supported. Each import is capped at 250 MB per file and 250,000 records unless a lower reviewed mapping limit is configured. Large deliveries should be chunked by the provider's delivery format.
-- Records are sanitized before persistence. DOB, SSN/tax IDs, contact details, generic addresses and party mailing addresses are not copied into the property inventory. Only active cases are promoted, and a property candidate is created only when the feed contains an explicit property/situs address or parcel identifier. Source observations are idempotent and each import is audited with a file hash and run metrics.
-
-Potential national feed counterparties identified in public research include EIS Management (which describes a National Estate Database compiled from probate searches in 3,141 U.S. counties), DCM Services / Probate Finder (which advertises 10.2 million estate records across 3,400+ probate courts), and The Warren Group (which advertises bulk probate/pre-probate/divorce data delivery at county, state, or national level with weekly updates). These are vendor claims and procurement leads—not confirmed Prob8 data licenses, APIs, or rights to redistribute records. Obtain a sample schema, coverage/freshness specification, permitted commercial use, downstream display/redistribution rights, and recurring delivery agreement before enabling any source.
 
