@@ -424,6 +424,7 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
   if(!source) throw new Error(`Unknown source ${sourceId}`);
   if(source.provider!=='arcgis_hub') throw new Error('This collector only accepts ArcGIS sources.');
   if(source.authorization_status!=='approved_open_license') throw new Error('Source is not approved by explicit open-license evidence.');
+  const ownerIndex=['assessor_parcel','tax_roll','recorder_deed'].includes(String(source.source_kind)) ? await loadActiveProbateOwnerIndex(source) : new Map<string,ActiveProbateOwner[]>();
   const serviceUrl=new URL(String(source.api_url));serviceUrl.searchParams.set('f','json');
   const service=await getJson(serviceUrl.toString());
   const layers=[...(Array.isArray(service.layers)?service.layers:[]),...(Array.isArray(service.tables)?service.tables:[])];
