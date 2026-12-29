@@ -1,10 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { buildSocrataPageUrl } from './nationwideSourceDiscovery.ts';
+import { buildSocrataPageUrl, inferSourceJurisdiction } from './nationwideSourceDiscovery.ts';
 import { buildBrowardDateWindows, buildBrowardSearchUrl, sanitizeBrowardRecord } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
+  it('attributes discovered datasets to the state encoded in the search query',()=>{
+    assert.deepEqual(inferSourceJurisdiction('County parcel service','County GIS','assessor parcel property tax Oklahoma'),{state:'OK',county:null});
+    assert.deepEqual(inferSourceJurisdiction('Miami-Dade property appraiser','Miami-Dade County','assessor parcel Florida'),{state:'FL',county:null});
+    assert.deepEqual(inferSourceJurisdiction('Generic parcel layer','Unknown publisher','assessor parcel'),{state:null,county:null});
+  });
+
   it('splits Broward date queries into inclusive windows no longer than 31 days',()=>{
     const windows=buildBrowardDateWindows('2026-01-01','2026-02-02');
     assert.deepEqual(windows,[
