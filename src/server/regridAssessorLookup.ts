@@ -95,7 +95,7 @@ async function fetchRegridOwnerRecords(url: string, token: string): Promise<any>
 
 
 export function findRegridCountyPath(features: any[], stateCode: string, countyName: string): string {
-  const normalize = (value: unknown) => String(value || '').trim().replace(/[[:space:]]+county$/i, '').toLowerCase();
+  const normalize = (value: unknown) => String(value || '').trim().replace(/\s+county$/i, '').toLowerCase();
   const matches = features.filter(feature => {
     const properties = feature?.properties || feature || {};
     const state = String(properties.state || properties.state2 || properties.admin1 || '').toUpperCase();
