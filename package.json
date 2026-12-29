@@ -19,7 +19,8 @@
     "test:unit": "tsx --test src/utils/*.test.ts",
     "ingest:initial": "tsx src/server/nationwideSourceDiscoveryCli.ts --initial --max=1000",
     "seed:sources": "tsx src/server/nationwideSourceDiscoveryCli.ts --seed-sources",
-    "sync:nationwide": "tsx src/server/nationwideSourceDiscoveryCli.ts --max=250"
+    "sync:nationwide": "tsx src/server/nationwideSourceDiscoveryCli.ts --max=250",
+    "coverage:us": "tsx src/server/nationwideCountyCoverageCli.ts"
   },
   "dependencies": {
     "@fontsource/dm-sans": "^5.3.1",
