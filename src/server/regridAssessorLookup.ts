@@ -6,6 +6,7 @@ import {
   isActiveProbateStatus,
   loadActiveProbateOwnerIndex,
   normalizeOwnerNameForMatch,
+  normalizeCountyNameForMatch,
   persistAssessorMatch,
   sanitizePublicRecord,
   type CollectionResult,
@@ -132,8 +133,8 @@ async function resolveRegridCountyPath(token: string, stateCode: string, countyN
 /**
  * Uses Regrid's licensed national parcel API for one selected active probate candidate.
  * The API prefix-searches owner names; Prob8 rejects every result that is not an exact
- * normalized owner match. The source must have a reviewed county path and explicit
- * commercial API permission before this worker can run.
+ * normalized owner match. The source must have an approved national scope and explicit
+ * commercial API permission before this worker can run. County paths are resolved from Verse.
  */
 export async function lookupProbateCandidateOnRegridAssessor(
   sourceId: string,
@@ -160,7 +161,7 @@ export async function lookupProbateCandidateOnRegridAssessor(
     metadata.automation_permitted !== true ||
     !String(metadata.permission_evidence || '').startsWith('https://')
   ) {
-    throw new Error('Regrid lookup requires reviewed API permission evidence and an enabled county mapping.');
+    throw new Error('Regrid lookup requires reviewed API permission evidence and an enabled national source configuration.');
   }
 
   const candidateResult = await queryPg(
@@ -176,8 +177,7 @@ export async function lookupProbateCandidateOnRegridAssessor(
     throw new Error('Regrid source does not cover the candidate state.');
   }
   if (source.jurisdiction_county &&
-      String(source.jurisdiction_county).trim().replace(/[[:space:]]+county$/i, '').toLowerCase() !==
-      String(candidate.county_name).trim().replace(/[[:space:]]+county$/i, '').toLowerCase()) {
+      normalizeCountyNameForMatch(String(source.jurisdiction_county)) !== normalizeCountyNameForMatch(String(candidate.county_name))) {
     throw new Error('Regrid source does not cover the candidate county.');
   }
   const countyPath = String(metadata.county_path || '') ||
