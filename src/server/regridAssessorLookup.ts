@@ -3,6 +3,7 @@ import { isPostgresConfigured, queryPg } from './postgresPool.ts';
 import {
   extractParcelIdentifier,
   extractParcelOwnerName,
+  extractPropertyAddress,
   isActiveProbateStatus,
   loadActiveProbateOwnerIndex,
   normalizeOwnerNameForMatch,
@@ -50,6 +51,23 @@ export function buildRegridOwnerLookupUrl(
   url.searchParams.set('limit', String(Math.min(25, Math.max(1, Math.trunc(limit)))));
   url.searchParams.set('return_geometry', 'false');
   return url.toString();
+}
+
+export function normalizeRegridParcelFeature(feature: any): Record<string, unknown> | null {
+  const properties = feature?.properties;
+  if (!properties || typeof properties !== 'object') return null;
+  const fields = properties.fields && typeof properties.fields === 'object' ? properties.fields : properties;
+  const record: Record<string, unknown> = { ...fields };
+  if (typeof fields.address === 'string' && fields.address.trim()) record.property_address = fields.address;
+  if (fields.parcelnumb != null && fields.parcel_id == null) record.parcel_id = String(fields.parcelnumb);
+  if (properties.ll_uuid != null) record.ll_uuid = properties.ll_uuid;
+  else if (fields.ll_uuid != null) record.ll_uuid = fields.ll_uuid;
+  for (const key of Object.keys(record)) {
+    if (/^(?:mailadd|mailing_address|mailing_addr|mail_city|mail_state|mail_state2|mail_zip|mail_zip5|mailing_city|mailing_state|mailing_zip)$/i.test(key)) {
+      delete record[key];
+    }
+  }
+  return sanitizePublicRecord(record);
 }
 
 async function fetchRegridOwnerRecords(url: string, token: string): Promise<any> {
@@ -159,24 +177,24 @@ export async function lookupProbateCandidateOnRegridAssessor(
       Number(metadata.max_results) || 25
     );
     const payload = await fetchRegridOwnerRecords(url, token);
-    if (!Array.isArray(payload.features)) throw new Error('Regrid owner lookup returned no GeoJSON feature array.');
-    received = payload.features.length;
+    const features = Array.isArray(payload.features) ? payload.features : payload.parcels?.features;
+    if (!Array.isArray(features)) throw new Error('Regrid owner lookup returned no parcel feature array.');
+    received = features.length;
 
     const ownerIndex = await loadActiveProbateOwnerIndex(source);
-    for (const feature of payload.features) {
-      const properties = feature?.properties;
-      if (!properties || typeof properties !== 'object') {
+    for (const feature of features) {
+      const safeRow = normalizeRegridParcelFeature(feature);
+      if (!safeRow) {
         rejected++;
         continue;
       }
-      const safeRow = sanitizePublicRecord(properties as Record<string, unknown>);
       if (normalizeOwnerNameForMatch(extractParcelOwnerName(safeRow)) !== normalizeOwnerNameForMatch(String(candidate.decedent_name))) {
         rejected++;
         continue;
       }
       const externalId = String(
-        extractParcelIdentifier(safeRow) ||
         safeRow.ll_uuid ||
+        extractParcelIdentifier(safeRow) ||
         safeRow.regrid_id ||
         feature.id ||
         ''
