@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRegridOwnerLookupUrl, findRegridCountyPath, formatRegridOwnerQuery, normalizeRegridParcelFeature } from './regridAssessorLookup.ts';
+import { buildRegridOwnerLookupUrl, findRegridCountyMetadata, findRegridCountyPath, formatRegridOwnerQuery, normalizeRegridParcelFeature } from './regridAssessorLookup.ts';
 
 describe('Regrid nationwide assessor lookup', () => {
   it('formats owner searches in Regrid Last, First format', () => {
@@ -46,7 +46,22 @@ describe('Regrid nationwide assessor lookup', () => {
     assert.throws(() => findRegridCountyPath(features, 'TX', 'Muskogee'), /unambiguous county path/);
   });
 
-  it('normalizes Regrid nested parcel fields and removes owner mailing information', () => {
+
+  it('carries county source refresh dates and flags stale parcel lineage', () => {
+    const county = findRegridCountyMetadata([
+      { properties: { state: 'OK', county: 'Muskogee', city: null, path: '/us/ok/muskogee',
+        geoid: '40101', last_refresh: '2024-01-15', assessor_data_date: '2023-12-01' } },
+    ], 'OK', 'Muskogee County');
+    const parcel = normalizeRegridParcelFeature({
+      properties: { fields: { owner: 'SMITH, JOHN', parcelnumb: '123', address: '100 Main St' } },
+    }, county, new Date('2026-12-29T12:00:00Z'));
+    assert.equal(parcel?.ll_last_refresh, '2024-01-15');
+    assert.equal(parcel?.prob8_county_geoid, '40101');
+    assert.equal((parcel?.prob8_source_freshness as any)?.status, 'stale');
+    assert.equal((parcel?.prob8_source_freshness as any)?.assessor_data_date, '2023-12-01');
+  });
+
+  it('normalizes Regrid nested parcel fields and retains assessor owner mailing information', () => {
     const safe = normalizeRegridParcelFeature({
       id: 42,
       properties: {
@@ -68,10 +83,13 @@ describe('Regrid nationwide assessor lookup', () => {
     assert.equal(safe?.parcel_id, '0012345');
     assert.equal(safe?.property_address, '100 Main St');
     assert.equal(safe?.ll_uuid, 'parcel-uuid-1');
-    assert.equal(safe?.mailadd, undefined);
-    assert.equal(safe?.mail_city, undefined);
-    assert.equal(safe?.mail_state2, undefined);
-    assert.equal(safe?.mail_zip, undefined);
+    assert.equal(safe?.mailadd, 'PO Box 900');
+    assert.equal(safe?.mail_city, 'Tulsa');
+    assert.equal(safe?.mail_state2, 'OK');
+    assert.equal(safe?.mail_zip, '74101');
+    assert.equal(safe?.phone, undefined);
+    assert.equal(safe?.email, undefined);
+    assert.equal(safe?.dob, undefined);
   });
 
   it('requires a usable owner name', () => {

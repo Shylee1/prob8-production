@@ -34,6 +34,34 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Dependency vulnerability report
+        run: |
+          npm audit --json > npm-audit.json || true
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const report = JSON.parse(fs.readFileSync("npm-audit.json", "utf8"));
+            const counts = report.metadata?.vulnerabilities || {};
+            const summary = [
+              "## npm dependency audit",
+              "",
+              "| Severity | Count |",
+              "|---|---:|",
+              ...["critical","high","moderate","low","info"].map(level => `| ${level} | ${counts[level] || 0} |`),
+              "",
+              `Total advisories: **${Object.values(counts).reduce((sum, value) => sum + (Number(value) || 0), 0)}**`
+            ].join("\\n");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\\n");
+            console.log(summary);
+          '
+      - name: Preserve dependency audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-${{ github.sha }}
+          path: npm-audit.json
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: TypeScript validation
         run: npm run lint
 

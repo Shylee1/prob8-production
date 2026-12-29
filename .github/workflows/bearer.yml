@@ -36,6 +36,32 @@ jobs:
           format: sarif
           output: results.sarif
           exit-code: 0
+      - name: Summarize scanner findings
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          with open("results.sarif", encoding="utf-8") as handle:
+              sarif = json.load(handle)
+          results = [result for run in sarif.get("runs", []) for result in run.get("results", [])]
+          levels = Counter(result.get("level", "warning") for result in results)
+          rules = Counter(result.get("ruleId", "unknown") for result in results)
+          summary = ["## Bearer static-analysis findings", "", f"Total findings: **{len(results)}**", "", "| SARIF level | Count |", "|---|---:|"]
+          summary += [f"| {level} | {count} |" for level, count in sorted(levels.items())]
+          summary += ["", "Top rule IDs:", ""] + [f"- {rule}: {count}" for rule, count in rules.most_common(15)]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
+              handle.write("\n".join(summary) + "\n")
+          print("\n".join(summary))
+          PY
+      - name: Preserve SARIF report for detailed triage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bearer-sarif-${{ github.sha }}
+          path: results.sarif
+          if-no-files-found: warn
+          retention-days: 14
       # Upload SARIF file generated in previous step
       - name: Upload SARIF file
         uses: github/codeql-action/upload-sarif@v3

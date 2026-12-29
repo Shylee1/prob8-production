@@ -172,15 +172,26 @@ const PRIVATE_CONTACT_FIELD = /(?:^|_)(?:date_of_birth|birth_date|birthdate|date
 // addresses into the same record as parcel attributes.
 const PRIVATE_MAILING_FIELD = /^(?:address|addr|address[0-9]*|addr[0-9]*|mailing_address|mailing_addr[0-9]*|mail_address|mail_addr[0-9]*|owner_address|owner_addr[0-9]*|owner_mail(?:ing)?_(?:address|addr[0-9]*)|own_addr[0-9]*|own_address|party_?(?:address|addr[0-9]*)|decedent_?(?:address|addr[0-9]*)|heir_?(?:address|addr[0-9]*)|executor_?(?:address|addr[0-9]*)|administrator_?(?:address|addr[0-9]*)|attorney_?(?:address|addr[0-9]*)|personal_representative_?(?:address|addr[0-9]*))$/i;
 
-export function sanitizePublicRecord(record: Record<string, unknown>): Record<string, unknown> {
+const ASSESSOR_OWNER_MAILING_FIELDS = new Set([
+  'mailadd', 'mail_city', 'mail_state', 'mail_state2', 'mail_zip', 'mail_zip5',
+  'mailing_address', 'mailing_city', 'mailing_state', 'mailing_state2', 'mailing_zip',
+]);
+
+export function sanitizePublicRecord(
+  record: Record<string, unknown>,
+  options: { preserveAssessorOwnerMailing?: boolean } = {}
+): Record<string, unknown> {
   const safe: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) {
-    if (PRIVATE_CONTACT_FIELD.test(key) || PRIVATE_MAILING_FIELD.test(key)) continue;
+    if (PRIVATE_CONTACT_FIELD.test(key)) continue;
+    const preserveOwnerMailing = options.preserveAssessorOwnerMailing === true &&
+      ASSESSOR_OWNER_MAILING_FIELDS.has(key.toLowerCase());
+    if (PRIVATE_MAILING_FIELD.test(key) && !preserveOwnerMailing) continue;
     if (value && typeof value === 'object' && !Array.isArray(value)) {
-      safe[key] = sanitizePublicRecord(value as Record<string, unknown>);
+      safe[key] = sanitizePublicRecord(value as Record<string, unknown>, options);
     } else if (Array.isArray(value)) {
       safe[key] = value.map((item) => item && typeof item === 'object' && !Array.isArray(item)
-        ? sanitizePublicRecord(item as Record<string, unknown>) : item);
+        ? sanitizePublicRecord(item as Record<string, unknown>, options) : item);
     } else {
       safe[key] = value;
     }
