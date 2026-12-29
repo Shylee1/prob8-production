@@ -1,10 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, isActiveProbateStatus } from './nationwideSourceDiscovery.ts';
+import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
 import { buildBrowardDateWindows, buildBrowardSearchUrl, sanitizeBrowardRecord } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
+  it('keeps parcel situs data while dropping private contact and mailing fields',()=>{
+    const safe=sanitizePublicRecord({FOLIO:'00123',SITUS_ADDRESS:'10 Main St',OWN_NAME:'JANE SAMPLE',OWN_ADDR1:'PO Box 9',Party_Email:'jane@example.com',Party_Date_Of_Birth:'1940-01-01',nested:{Phone:'555-0100',status:'open'}});
+    assert.deepEqual(safe,{FOLIO:'00123',SITUS_ADDRESS:'10 Main St',OWN_NAME:'JANE SAMPLE',nested:{status:'open'}});
+  });
+
   it('matches assessor owners by name and excludes closed or unknown probate cases',()=>{
     assert.equal(extractParcelOwnerName({OWN_NAME:'JANE Q SAMPLE'}),'JANE Q SAMPLE');
     assert.equal(isActiveProbateStatus('Open'),true);
