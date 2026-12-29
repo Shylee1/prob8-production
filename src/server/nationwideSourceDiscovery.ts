@@ -408,20 +408,6 @@ export async function collectApprovedArcgisSource(sourceId:string, mode:'initial
   const resumeOffset=checkpoint.offset;
   if(resumeLayerIndex>layers.length) throw new Error('ArcGIS checkpoint references a layer outside the current service schema.');
   try{
-      const checkpoint=JSON.parse(String(source.last_cursor));
-      if(Number.isInteger(checkpoint.layerIndex)&&Number.isInteger(checkpoint.offset)){
-        resumeLayerIndex=Math.max(0,checkpoint.layerIndex);
-        resumeOffset=Math.max(0,checkpoint.offset);
-      }else if(/^\\d+$/.test(String(source.last_cursor))){
-        // Backward compatibility with earlier single-layer numeric checkpoints.
-        resumeOffset=Math.max(0,Number(source.last_cursor));
-      }
-    }catch{
-      if(/^\\d+$/.test(String(source.last_cursor))) resumeOffset=Math.max(0,Number(source.last_cursor));
-      else throw new Error('ArcGIS initial-ingestion checkpoint is invalid; refusing to restart at an unknown position.');
-    }
-  }
-  try{
     for(let layerIndex=resumeLayerIndex;layerIndex<layers.length;layerIndex++){
       const layer=layers[layerIndex];
       const layerBase=String(source.api_url).replace(/\/$/,'')+'/'+Number(layer.id);
