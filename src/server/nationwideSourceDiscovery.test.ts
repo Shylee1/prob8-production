@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
+import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint, extractPropertyAddress, extractParcelIdentifier, extractParcelOwnerName, normalizeOwnerNameForMatch, isActiveProbateStatus, sanitizePublicRecord } from './nationwideSourceDiscovery.ts';
 import { buildBrowardDateWindows, buildBrowardSearchUrl, buildBrowardCaseDetailUrl, sanitizeBrowardRecord, isActiveBrowardCaseStatus } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
@@ -12,6 +12,9 @@ describe('nationwide source discovery primitives',()=>{
 
   it('matches assessor owners by name and excludes closed or unknown probate cases',()=>{
     assert.equal(extractParcelOwnerName({OWN_NAME:'JANE Q SAMPLE'}),'JANE Q SAMPLE');
+    assert.equal(normalizeOwnerNameForMatch('Smith, John Raymond'),'JOHNRAYMONDSMITH');
+    assert.equal(normalizeOwnerNameForMatch('John Raymond Smith'),'JOHNRAYMONDSMITH');
+    assert.equal(normalizeOwnerNameForMatch('Estate of John Smith'),'JOHNSMITH');
     assert.equal(isActiveProbateStatus('Open'),true);
     assert.equal(isActiveProbateStatus('Petition Filed'),true);
     assert.equal(isActiveProbateStatus('Pending'),true);
