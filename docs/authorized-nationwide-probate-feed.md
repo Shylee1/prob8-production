@@ -27,6 +27,7 @@ Prob8 supports a separate **one probate candidate → one exact assessor owner q
 - Each lookup is exact-match only, capped at 25 returned rows, and internally paced (minimum 5 seconds; default 10 seconds). Results are checked again against the normalized decedent name before persistence.
 - Every attempt is audited in `source_targeted_lookup_runs`. The audit stores a hash of the query identity, not the raw decedent name. Normal source-observation hashing and assessor-to-probate evidence matching are reused.
 - No source is automatically enabled by this code. A public web form, searchable portal, or open API does not by itself establish permission for repeated automated lookups.
+- Operator invocation: `npm run lookup:probate-candidate -- --source=<registered-source-id> --candidate=<candidate-sha256>`. The CLI performs one candidate lookup and exits; a scheduler or queue must not fan this out across a county unless the source authorization expressly permits that discovery volume.
 
 **Important:** individually formed requests can still constitute systematic/bulk collection when a worker loops through enough candidates to cover a county or a substantial share of a source. The source's contract, terms, published policy, and applicable law govern the activity—not merely whether each HTTP request contains one name. Targeted lookup is for individually selected candidates within the source's permitted scope; it is not a workaround for a bulk prohibition.
 
