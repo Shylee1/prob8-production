@@ -153,6 +153,7 @@ export async function lookupProbateCandidateOnRegridAssessor(
   if (source.authorization_status !== 'approved_contract') {
     throw new Error('Regrid API access requires an approved commercial agreement.');
   }
+  if (source.paused_reason) throw new Error('Regrid source is paused pending operator review: ' + String(source.paused_reason));
   const metadata = source.source_metadata?.targeted_lookup;
   if (
     !metadata ||
