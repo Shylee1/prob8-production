@@ -88,6 +88,26 @@ async function fetchPage(url: string): Promise<ApiRecord[]> {
   return payload.filter((row): row is ApiRecord => Boolean(row && typeof row === 'object'));
 }
 
+// Persist only fields needed for case identity and docket state. Clerk party contact
+// details are not property situs data and must not be copied into raw observations.
+const SENSITIVE_FIELD = /(?:^|_)(?:date_of_birth|dob|ssn|social_security_number|email|phone|telephone|mobile|address|street_address)(?:$|_)/i;
+
+export function sanitizeBrowardRecord(record: ApiRecord): ApiRecord {
+  const clean: ApiRecord = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (SENSITIVE_FIELD.test(key)) continue;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      clean[key] = sanitizeBrowardRecord(value as ApiRecord);
+    } else if (Array.isArray(value)) {
+      clean[key] = value.map((item) => item && typeof item === 'object' && !Array.isArray(item)
+        ? sanitizeBrowardRecord(item as ApiRecord) : item);
+    } else {
+      clean[key] = value;
+    }
+  }
+  return clean;
+}
+
 function textValue(row: ApiRecord, key: string): string {
   const value = row[key];
   return value == null ? '' : String(value).trim();
@@ -118,7 +138,7 @@ async function persistRecord(sourceId: string, record: ApiRecord): Promise<boole
   const partyType = textValue(record, 'Party_Type_Code') || 'CASE';
   const partyName = [textValue(record, 'Party_Last_Name'), textValue(record, 'Party_First_Name')].join('|');
   const externalId = `${caseNumber}:${partyType}:${partyName}`.toLowerCase();
-  const hash = createHash('sha256').update(JSON.stringify(record)).digest('hex');
+  const safeRecord = sanitizeBrowardRecord(record);\n  const hash = createHash('sha256').update(JSON.stringify(safeRecord)).digest('hex');
   const observation = await queryPg<{ inserted: boolean }>(
     `INSERT INTO public.source_observations
       (source_id,external_record_id,record_kind,jurisdiction_state,jurisdiction_county,payload,payload_sha256)
@@ -127,7 +147,7 @@ async function persistRecord(sourceId: string, record: ApiRecord): Promise<boole
        payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256,
        last_seen_at=now(),is_current=true
      RETURNING (xmax=0) AS inserted`,
-    [sourceId, externalId, JSON.stringify(record), hash]
+    [sourceId, externalId, JSON.stringify(safeRecord), hash]
   );
   if (!observation) throw new Error('Database did not confirm Broward source observation persistence.');
 
@@ -154,7 +174,7 @@ async function persistRecord(sourceId: string, record: ApiRecord): Promise<boole
        filing_date=COALESCE(EXCLUDED.filing_date,public.probate_property_candidates.filing_date),
        case_status=EXCLUDED.case_status,court_evidence=EXCLUDED.court_evidence,
        last_seen_at=now(),last_case_check_at=now()`,
-    [createHash('sha256').update(`FL|Broward|${caseNumber.toLowerCase()}`).digest('hex'), caseNumber, subject, filedDate || '', status, JSON.stringify({ sourceId, record })]
+    [createHash('sha256').update(`FL|Broward|${caseNumber.toLowerCase()}`).digest('hex'), caseNumber, subject, filedDate || '', status, JSON.stringify({ sourceId, record: safeRecord })]
   );
   return observation.rows[0]?.inserted ?? false;
 }
