@@ -6,8 +6,8 @@ import { buildBrowardDateWindows, buildBrowardSearchUrl, buildBrowardCaseDetailU
 
 describe('nationwide source discovery primitives',()=>{
   it('keeps parcel situs data while dropping private contact and mailing fields',()=>{
-    const safe=sanitizePublicRecord({FOLIO:'00123',SITUS_ADDRESS:'10 Main St',OWN_NAME:'JANE SAMPLE',OWN_ADDR1:'PO Box 9',Party_Email:'jane@example.com',Party_Date_Of_Birth:'1940-01-01',nested:{Phone:'555-0100',status:'open'}});
-    assert.deepEqual(safe,{FOLIO:'00123',SITUS_ADDRESS:'10 Main St',OWN_NAME:'JANE SAMPLE',nested:{status:'open'}});
+    const safe=sanitizePublicRecord({FOLIO:'00123',SITUS_ADDRESS:'10 Main St',PROPERTY_ADDRESS:'10 Main St',OWN_NAME:'JANE SAMPLE',OWN_ADDR1:'PO Box 9',Party_Address:'PO Box 9',Party_Addr:'PO Box 9',Address:'ambiguous address',Party_Email:'jane@example.com',Party_Date_Of_Birth:'1940-01-01',BirthDate:'1940-01-01',SSN:'123-45-6789',nested:{Phone:'555-0100',status:'open'}});
+    assert.deepEqual(safe,{FOLIO:'00123',SITUS_ADDRESS:'10 Main St',PROPERTY_ADDRESS:'10 Main St',OWN_NAME:'JANE SAMPLE',nested:{status:'open'}});
   });
 
   it('matches assessor owners by name and excludes closed or unknown probate cases',()=>{
