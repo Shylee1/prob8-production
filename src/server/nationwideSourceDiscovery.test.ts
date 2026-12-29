@@ -1,10 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { buildSocrataPageUrl, inferSourceJurisdiction } from './nationwideSourceDiscovery.ts';
+import { buildSocrataPageUrl, inferSourceJurisdiction, parseArcgisCheckpoint } from './nationwideSourceDiscovery.ts';
 import { buildBrowardDateWindows, buildBrowardSearchUrl, sanitizeBrowardRecord } from './browardProbateCollector.ts';
 
 describe('nationwide source discovery primitives',()=>{
+  it('resumes ArcGIS bootstrap from the correct layer and offset',()=>{
+    assert.deepEqual(parseArcgisCheckpoint('{"layerIndex":2,"offset":4000}'),{layerIndex:2,offset:4000});
+    assert.deepEqual(parseArcgisCheckpoint('1500'),{layerIndex:0,offset:1500});
+    assert.deepEqual(parseArcgisCheckpoint(null),{layerIndex:0,offset:0});
+    assert.throws(()=>parseArcgisCheckpoint('not-a-checkpoint'),/checkpoint is invalid/);
+  });
+
   it('attributes discovered datasets to the state encoded in the search query',()=>{
     assert.deepEqual(inferSourceJurisdiction('County parcel service','County GIS','assessor parcel property tax Oklahoma'),{state:'OK',county:null});
     assert.deepEqual(inferSourceJurisdiction('Miami-Dade property appraiser','Miami-Dade County','assessor parcel Florida'),{state:'FL',county:null});
