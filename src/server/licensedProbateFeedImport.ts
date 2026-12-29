@@ -209,7 +209,7 @@ export async function importLicensedProbateFile(
         "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::timestamptz) " +
         "ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload," +
         "payload_sha256=EXCLUDED.payload_sha256," +
-        "source_record_updated_at=COALESCE(EXCLUDED.source_record_updated_at,public.source_observations.source_record_updated_at)," +
+        "source_record_updated_at=COALESCE(EXCLUDED.source_record_updated_at,source_observations.source_record_updated_at)," +
         "last_seen_at=now(),is_current=true",
         [sourceId, externalId, source.source_kind, normalized.state, normalized.county, JSON.stringify(payload), hash, normalized.source_updated_at || null]
       );

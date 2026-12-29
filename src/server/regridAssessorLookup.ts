@@ -74,7 +74,7 @@ export function normalizeRegridParcelFeature(
   const assessorDataDate = countyMetadata?.assessorDataDate || null;
   if (sourceRefresh) {
     record.ll_last_refresh = sourceRefresh;
-    const refreshMs = Date.parse(sourceRefresh + 'T00:00:00Z');
+    const refreshMs = Date.parse(sourceRefresh);
     const ageDays = Number.isFinite(refreshMs)
       ? Math.max(0, Math.floor((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - refreshMs) / 86_400_000))
       : null;
@@ -336,7 +336,7 @@ export async function lookupProbateCandidateOnRegridAssessor(
         "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::timestamptz) " +
         "ON CONFLICT(source_id,external_record_id) DO UPDATE SET payload=EXCLUDED.payload," +
         "payload_sha256=EXCLUDED.payload_sha256," +
-        "source_record_updated_at=COALESCE(EXCLUDED.source_record_updated_at,public.source_observations.source_record_updated_at)," +
+        "source_record_updated_at=COALESCE(EXCLUDED.source_record_updated_at,source_observations.source_record_updated_at)," +
         "last_seen_at=now(),is_current=true",
         [
           sourceId,
